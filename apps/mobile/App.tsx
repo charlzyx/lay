@@ -259,7 +259,6 @@ export default function App() {
               <Header title={nav.page === "projects" ? "项目" : nav.page === "sessions" ? "会话" : "我的"} subtitle={subtitle} />
               {nav.page === "projects" && (
                 <Projects
-                  connected={anyConnected}
                   projects={allProjects}
                   sessions={allSessions}
                   name={session.projectName} directory={session.projectDirectory} expanded={session.expandedProject}
@@ -280,12 +279,10 @@ export default function App() {
               )}
               {nav.page === "sessions" && (
                 <Sessions
-                  connected={anyConnected}
                   hosts={hosts.list}
                   projects={allProjects}
                   sessions={allSessions}
                   projectFilter={session.projectFilter}
-                  connectedIds={hosts.connectedIds}
                   onProjectFilter={(v) => dispatch({ type: "SET_PROJECT_FILTER", id: v })}
                   onOpen={(s) => openSession(s as Session & { hostId: string }, (s as Session & { hostId: string }).hostId)}
                 />

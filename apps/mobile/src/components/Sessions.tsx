@@ -8,11 +8,11 @@ type ExtendedSession = Session & { hostId: string };
 type ExtendedProject = Project & { hostId: string };
 
 export function Sessions({
-  connected, hosts, projects, sessions, projectFilter, connectedIds,
+  hosts, projects, sessions, projectFilter,
   onProjectFilter, onOpen,
 }: {
-  connected: boolean; hosts: Host[]; projects: ExtendedProject[]; sessions: ExtendedSession[];
-  projectFilter: string; connectedIds: string[];
+  hosts: Host[]; projects: ExtendedProject[]; sessions: ExtendedSession[];
+  projectFilter: string;
   onProjectFilter: (v: string) => void; onOpen: (s: ExtendedSession) => void;
 }) {
   const shown = sessions.filter((s) => !projectFilter || s.projectId === projectFilter);
@@ -27,8 +27,7 @@ export function Sessions({
         ))}
       </ScrollView>
 
-      {!connected ? <Empty text="正在连接设备…" /> :
-       shown.length === 0 ? <Empty text="暂无会话，在项目页创建。" /> :
+      {shown.length === 0 ? <Empty text="暂无会话，在项目页创建。" /> :
        shown.map((s) => (
         <SessionRow key={s.id} session={s} projectName={`${projects.find((p) => p.id === s.projectId)?.name || s.directory} · ${hostName(s.hostId)}`} onOpen={(session) => onOpen({ ...session, hostId: s.hostId })} />
       ))}

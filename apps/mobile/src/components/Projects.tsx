@@ -6,17 +6,16 @@ import { Empty } from "./Empty";
 import { SessionRow } from "./SessionRow";
 
 export function Projects({
-  connected, projects, sessions, name, directory, expanded,
+  projects, sessions, name, directory, expanded,
   onNameChange, onDirectoryChange, onExpand, onAdd, onCreate, onOpen,
 }: {
-  connected: boolean; projects: Project[]; sessions: Session[];
+  projects: Project[]; sessions: Session[];
   name: string; directory: string; expanded: string;
   onNameChange: (v: string) => void; onDirectoryChange: (v: string) => void;
   onExpand: (id: string) => void; onAdd: () => void;
   onCreate: (projectId: string) => void; onOpen: (s: Session) => void;
 }) {
   const c = useColors();
-  if (!connected) return <Empty text="在“我的”中连接一台设备后管理项目。" />;
 
   return (
     <ScrollView contentContainerStyle={styles.page}>
@@ -36,26 +35,30 @@ export function Projects({
         </Pressable>
       </View>
 
-      {projects.map((project) => (
-        <View key={project.id} style={[styles.row, { borderColor: c.border }]}>
-          <Pressable onPress={() => onExpand(expanded === project.id ? "" : project.id)}>
-            <Text style={[styles.rowTitle, { color: c.text }]}>{project.name}</Text>
-            <Text style={[styles.meta, { color: c.muted }]}>
-              {project.directory} · {project.sessionCount} 个会话
-            </Text>
-          </Pressable>
-          {expanded === project.id && (
-            <View style={styles.children}>
-              <Pressable onPress={() => onCreate(project.id)}>
-                <Text style={[styles.link, { color: c.accent }]}>新建会话</Text>
-              </Pressable>
-              {sessions.filter((s) => s.projectId === project.id).map((session) => (
-                <SessionRow key={session.id} session={session} onOpen={onOpen} />
-              ))}
-            </View>
-          )}
-        </View>
-      ))}
+      {projects.length === 0 ? (
+        <Empty text="暂无项目，在上方添加 Host 项目目录。" />
+      ) : (
+        projects.map((project) => (
+          <View key={project.id} style={[styles.row, { borderColor: c.border }]}>
+            <Pressable onPress={() => onExpand(expanded === project.id ? "" : project.id)}>
+              <Text style={[styles.rowTitle, { color: c.text }]}>{project.name}</Text>
+              <Text style={[styles.meta, { color: c.muted }]}>
+                {project.directory} · {project.sessionCount} 个会话
+              </Text>
+            </Pressable>
+            {expanded === project.id && (
+              <View style={styles.children}>
+                <Pressable onPress={() => onCreate(project.id)}>
+                  <Text style={[styles.link, { color: c.accent }]}>新建会话</Text>
+                </Pressable>
+                {sessions.filter((s) => s.projectId === project.id).map((s) => (
+                  <SessionRow key={s.id} session={s} onOpen={onOpen} />
+                ))}
+              </View>
+            )}
+          </View>
+        ))
+      )}
     </ScrollView>
   );
 }
