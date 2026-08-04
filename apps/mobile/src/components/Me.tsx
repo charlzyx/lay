@@ -7,13 +7,12 @@ import { Empty } from "./Empty";
 import { Setting } from "./Setting";
 
 export function Me({
-  user, hosts, hostId, connectedIds, status, relayUrl, pairingCode, biometric, dark,
-  onHostSelect, onPairingChange, onPair, onRelayChange, onThemeToggle, onBiometricToggle, onLogout,
+  user, hosts, connectedIds, status, relayUrl, pairingCode, biometric, dark,
+  onPairingChange, onPair, onRelayChange, onThemeToggle, onBiometricToggle, onLogout,
 }: {
-  user: User; hosts: Host[]; hostId: string; connectedIds: string[];
+  user: User; hosts: Host[]; connectedIds: string[];
   status: string; relayUrl: string; pairingCode: string; biometric: boolean; dark: boolean;
-  onHostSelect: (id: string) => void; onPairingChange: (v: string) => void;
-  onPair: () => void; onRelayChange: (v: string) => void;
+  onPairingChange: (v: string) => void; onPair: () => void; onRelayChange: (v: string) => void;
   onThemeToggle: () => void; onBiometricToggle: () => void; onLogout: () => void;
 }) {
   const c = useColors();
@@ -38,21 +37,13 @@ export function Me({
         <Empty text="输入机器码绑定一台 Host。" />
       ) : (
         hosts.map((host) => {
-          const selected = host.id === hostId;
           const connected = connectedIds.includes(host.id);
           return (
-            <Pressable
-              key={host.id} onPress={() => onHostSelect(host.id)}
-              style={[styles.hostCard, {
-                borderColor: selected ? c.accent : c.border,
-                backgroundColor: selected ? c.selected : c.surface,
-                borderWidth: selected ? 2 : StyleSheet.hairlineWidth,
-              }]}
-            >
+            <View key={host.id} style={[styles.hostCard, { borderColor: c.border, backgroundColor: c.surface }]}>
               <View style={styles.hostRow}>
                 <View style={styles.inline}>
-                  <View style={[styles.hostIcon, { backgroundColor: selected ? c.accent : c.background }]}>
-                    <Laptop color={selected ? "#fff" : c.accent} size={19} />
+                  <View style={[styles.hostIcon, { backgroundColor: c.background }]}>
+                    <Laptop color={c.accent} size={19} />
                   </View>
                   <View>
                     <Text style={[styles.rowTitle, { color: c.text }]}>{host.displayName || host.hostname}</Text>
@@ -66,8 +57,7 @@ export function Me({
                   </Text>
                 </View>
               </View>
-              {selected && <Text style={[styles.selectedHint, { color: c.accent }]}>已选择 · 可查看项目和会话</Text>}
-            </Pressable>
+            </View>
           );
         })
       )}
@@ -107,7 +97,7 @@ const styles = StyleSheet.create({
   heroTitle: { color: "#fff", fontSize: 27, fontWeight: "800" },
   heroAction: { color: "#fff", fontSize: 14, fontWeight: "700" },
   sectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 10 },
-  hostCard: { borderRadius: 14, padding: 15, gap: 6 },
+  hostCard: { borderRadius: 14, padding: 15, gap: 6, borderWidth: StyleSheet.hairlineWidth },
   hostRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   inline: { flexDirection: "row", alignItems: "center", gap: 10 },
   hostIcon: { width: 38, height: 38, borderRadius: 12, alignItems: "center", justifyContent: "center" },
@@ -116,7 +106,6 @@ const styles = StyleSheet.create({
   statusRow: { flexDirection: "row", alignItems: "center", gap: 5 },
   dot: { width: 7, height: 7, borderRadius: 4 },
   statusBadge: { fontSize: 13, fontWeight: "700" },
-  selectedHint: { fontSize: 13, fontWeight: "700" },
   sectionLabel: { fontSize: 12, fontWeight: "700", letterSpacing: 0.4, marginTop: 12, textTransform: "uppercase" },
   field: { minHeight: 46, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 14, fontSize: 14 },
   flex: { flex: 1 },

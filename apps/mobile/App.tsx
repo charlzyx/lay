@@ -1,7 +1,7 @@
 import * as ImagePicker from "expo-image-picker";
 import { StatusBar } from "expo-status-bar";
 import { FolderKanban, PanelsTopLeft, UserRound } from "lucide-react-native";
-import { useCallback, useEffect, useReducer, useRef } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -14,7 +14,7 @@ import { Sessions } from "./src/components/Sessions";
 import { dispatchInbound } from "./src/domain/dispatcher";
 import { createMessageId } from "./src/domain/id";
 import type { InboundMessage } from "./src/domain/protocol";
-import type { ChatMessage, Host, Page, PromptImage, Session } from "./src/domain/types";
+import type { ChatMessage, Host, Page, PromptImage, Project, Session } from "./src/domain/types";
 import { appReducer, createInitialState } from "./src/hooks/useAppState";
 import { useTunnel } from "./src/hooks/useTunnel";
 import { api, relayBases, type User as ApiUser } from "./src/api";
@@ -48,6 +48,8 @@ export default function App() {
   const wide = width >= 820;
   const listRef = useRef<FlatList<ChatMessage>>(null);
   const tunnelRef = useRef<ReturnType<typeof useTunnel> | null>(null);
+  const activeHostRef = useRef("");
+  const directoryRef = useRef('');
 
   const handleMessage = useCallback((hostId: string, msg: InboundMessage) => {
     const result = dispatchInbound(msg, hostId);
@@ -74,7 +76,7 @@ export default function App() {
   const refreshHosts = useCallback(async (token: string) => {
     try {
       const result = await api<{ hosts: Host[] }>(relay.url, "/v1/hosts", { headers: { Authorization: `Bearer ${token}` } });
-      dispatch({ type: "HOSTS_SET", hosts: result.hosts, setActive: true });
+      dispatch({ type: "HOSTS_SET", hosts: result.hosts });
       connectAllHosts(result.hosts, token, relay.url);
     } catch { /* non-critical */ }
   }, [relay.url, connectAllHosts]);
@@ -109,7 +111,7 @@ export default function App() {
         method: "POST", body: JSON.stringify({ username: auth.username, password: auth.password }),
       });
       await saveSession(result.token, auth.biometric);
-      dispatch({ type: "AUTH_AUTHENTICATED", token: result.token, user: { id: result.user.id, username: result.user.username, role: result.user.role }, hosts: [], navigateToMe: true });
+      dispatch({ type: "AUTH_AUTHENTICATED", token: result.token, user: { id: result.user.id, username: result.user.username, role: result.user.role }, hosts: [] });
       refreshHosts(result.token);
     } catch (error) {
       dispatch({ type: "FAIL", message: error instanceof Error ? error.message : "登录失败" });
@@ -118,15 +120,15 @@ export default function App() {
 
   const sendMessage = useCallback(() => {
     const body = chat.input.trim();
-    if (chat.streaming || (!body && !chat.images.length)) return;
-    if (!hosts.activeId) return;
+    const hostId = activeHostRef.current;
+    if (chat.streaming || (!body && !chat.images.length) || !hostId) return;
     const message = body || "请查看附件图片。";
     const id = createMessageId();
     dispatch({ type: "CHAT_ADD_MESSAGE", message: { id, role: "user", text: message, images: chat.images.map((img) => img.uri) } });
-    tunnel.send(hosts.activeId, { type: "prompt", id, message, images: chat.images.map(({ data, mimeType }) => ({ type: "image", data, mimeType })) });
+    tunnel.send(hostId, { type: "prompt", id, message, images: chat.images.map(({ data, mimeType }) => ({ type: "image", data, mimeType })) });
     dispatch({ type: "CHAT_SET_INPUT", input: "" });
     dispatch({ type: "CHAT_SET_IMAGES", images: [] });
-  }, [chat, hosts.activeId, tunnel]);
+  }, [chat, tunnel]);
 
   const pickImages = useCallback(async () => {
     if (chat.streaming) return;
@@ -153,28 +155,41 @@ export default function App() {
     } catch { /* non-critical */ }
   }, [relay.url, relay.pairingCode, auth.token, refreshHosts]);
 
-  const selectDevice = useCallback((id: string) => {
-    if (id === hosts.activeId) return;
-    dispatch({ type: "HOST_SELECT", id });
-  }, [hosts.activeId]);
+  const openSession = useCallback((s: Session, hostId: string) => {
+    activeHostRef.current = hostId;
+    directoryRef.current = s.directory;
+    tunnel.send(hostId, { type: s.running ? "session.attach" : "session.resume", id: createMessageId(), sessionId: s.id });
+  }, [tunnel]);
 
-  const openSession = useCallback((s: Session) => {
-    if (!hosts.activeId) return;
-    tunnel.send(hosts.activeId, { type: s.running ? "session.attach" : "session.resume", id: createMessageId(), sessionId: s.id });
-  }, [hosts.activeId, tunnel]);
+  const createSession = useCallback((projectId: string, hostId: string) => {
+    activeHostRef.current = hostId;
+    tunnel.send(hostId, { type: "session.create", id: createMessageId(), projectId });
+  }, [tunnel]);
 
-  const createSession = useCallback((projectId: string) => {
-    if (!hosts.activeId) return;
-    tunnel.send(hosts.activeId, { type: "session.create", id: createMessageId(), projectId });
-  }, [hosts.activeId, tunnel]);
+  const addProject = useCallback((hostId: string) => {
+    if (!session.projectDirectory.trim()) return;
+    tunnel.send(hostId, { type: "project.add", id: createMessageId(), name: session.projectName.trim(), directory: session.projectDirectory.trim() });
+  }, [session.projectDirectory, session.projectName, tunnel]);
 
-  const addProject = useCallback(() => {
-    if (!hosts.activeId || !session.projectDirectory.trim()) return;
-    tunnel.send(hosts.activeId, { type: "project.add", id: createMessageId(), name: session.projectName.trim(), directory: session.projectDirectory.trim() });
-  }, [session.projectDirectory, session.projectName, hosts.activeId, tunnel]);
+  // merge all slots into flat lists for display
+  const allProjects = useMemo(() => {
+    const result: (Project & { hostId: string })[] = [];
+    for (const [hostId, slot] of Object.entries(hosts.slots)) {
+      for (const p of slot.projects) result.push({ ...p, hostId });
+    }
+    return result;
+  }, [hosts.slots]);
+
+  const allSessions = useMemo(() => {
+    const result: (Session & { hostId: string })[] = [];
+    for (const [hostId, slot] of Object.entries(hosts.slots)) {
+      for (const s of slot.sessions) result.push({ ...s, hostId });
+    }
+    return result.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [hosts.slots]);
 
   const colors = palettes[ui.theme];
-  const activeSlot = hosts.slots[hosts.activeId];
+  const anyConnected = hosts.connectedIds.length > 0;
 
   // --- render ---
 
@@ -222,9 +237,9 @@ export default function App() {
         <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
           <StatusBar style={ui.theme === "dark" ? "light" : "dark"} />
           <Chat
-            connected={hosts.connectedIds.includes(hosts.activeId)}
+            connected={true}
             streaming={chat.streaming}
-            directory={activeSlot?.directory || ""}
+            directory={directoryRef.current}
             notice={conn.notice}
             messages={chat.messages} input={chat.input} images={chat.images} listRef={listRef}
             onBack={() => dispatch({ type: "CLOSE_CHAT" })}
@@ -232,7 +247,7 @@ export default function App() {
             onPickImage={pickImages}
             onRemoveImage={(uri) => dispatch({ type: "CHAT_SET_IMAGES", images: chat.images.filter((img) => img.uri !== uri) })}
             onSend={sendMessage}
-            onStop={() => tunnel.send(hosts.activeId, { type: "abort", id: createMessageId() })}
+            onStop={() => tunnel.send(activeHostRef.current, { type: "abort", id: createMessageId() })}
           />
         </SafeAreaView>
       ) : (
@@ -244,33 +259,42 @@ export default function App() {
               <Header title={nav.page === "projects" ? "项目" : nav.page === "sessions" ? "会话" : "我的"} subtitle={subtitle} />
               {nav.page === "projects" && (
                 <Projects
-                  connected={hosts.connectedIds.includes(hosts.activeId)}
-                  projects={activeSlot?.projects || []}
-                  sessions={activeSlot?.sessions || []}
+                  connected={anyConnected}
+                  projects={allProjects}
+                  sessions={allSessions}
                   name={session.projectName} directory={session.projectDirectory} expanded={session.expandedProject}
                   onNameChange={(v) => dispatch({ type: "SET_PROJECT_NAME", name: v })}
                   onDirectoryChange={(v) => dispatch({ type: "SET_PROJECT_DIRECTORY", directory: v })}
                   onExpand={(id) => dispatch({ type: "SET_EXPANDED_PROJECT", id })}
-                  onAdd={addProject} onCreate={createSession} onOpen={openSession}
+                  onAdd={() => {
+                    // add to the first connected host
+                    const first = hosts.connectedIds[0];
+                    if (first) addProject(first);
+                  }}
+                  onCreate={(projectId) => {
+                    const proj = allProjects.find((p) => p.id === projectId);
+                    if (proj) createSession(projectId, proj.hostId);
+                  }}
+                  onOpen={(s) => openSession(s, (s as Session & { hostId: string }).hostId)}
                 />
               )}
               {nav.page === "sessions" && (
                 <Sessions
-                  connected={hosts.connectedIds.includes(hosts.activeId)}
-                  hosts={hosts.list} projects={activeSlot?.projects || []} sessions={activeSlot?.sessions || []}
-                  selectedHost={hosts.activeId} loadedHost={hosts.activeId}
-                  deviceFilter={session.deviceFilter} projectFilter={session.projectFilter}
-                  onDeviceFilter={(v) => dispatch({ type: "SET_DEVICE_FILTER", id: v })}
+                  connected={anyConnected}
+                  hosts={hosts.list}
+                  projects={allProjects}
+                  sessions={allSessions}
+                  projectFilter={session.projectFilter}
+                  connectedIds={hosts.connectedIds}
                   onProjectFilter={(v) => dispatch({ type: "SET_PROJECT_FILTER", id: v })}
-                  onOpen={openSession}
+                  onOpen={(s) => openSession(s as Session & { hostId: string }, (s as Session & { hostId: string }).hostId)}
                 />
               )}
               {nav.page === "me" && (
                 <Me
-                  user={auth.user!} hosts={hosts.list} hostId={hosts.activeId} connectedIds={hosts.connectedIds}
+                  user={auth.user!} hosts={hosts.list} connectedIds={hosts.connectedIds}
                   status={conn.status} relayUrl={relay.url} pairingCode={relay.pairingCode}
                   biometric={auth.biometric} dark={ui.theme === "dark"}
-                  onHostSelect={selectDevice}
                   onPairingChange={(v) => dispatch({ type: "SET_PAIRING_CODE", code: v })}
                   onPair={pairDevice}
                   onRelayChange={(v) => dispatch({ type: "SET_RELAY_URL", url: v })}
