@@ -1,0 +1,39 @@
+{
+  "name": "@lay/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.ts",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo run:android",
+    "typecheck": "tsc --noEmit",
+    "format": "oxfmt --write App.tsx index.ts src/**/*.ts src/**/*.tsx",
+    "lint": "oxlint App.tsx index.ts src"
+  },
+  "dependencies": {
+    "@expo/metro-runtime": "~57.0.8",
+    "@react-native-async-storage/async-storage": "2.2.0",
+    "expo": "~57.0.10",
+    "expo-build-properties": "~57.0.8",
+    "expo-clipboard": "~57.0.1",
+    "expo-crypto": "~57.0.0",
+    "expo-image-picker": "^57.0.7",
+    "expo-linear-gradient": "^57.0.1",
+    "expo-local-authentication": "~57.0.2",
+    "expo-secure-store": "~57.0.1",
+    "expo-status-bar": "~57.0.1",
+    "lucide-react-native": "^1.28.0",
+    "nativewind": "^4.2.6",
+    "react": "19.2.3",
+    "react-native": "0.86.2",
+    "react-native-marked": "^8.1.1",
+    "react-native-safe-area-context": "~5.6.2",
+    "tailwindcss": "^4.3.3"
+  },
+  "devDependencies": {
+    "@types/react": "~19.2.2",
+    "oxfmt": "^0.62.0",
+    "oxlint": "^1.77.0",
+    "typescript": "~6.0.3"
+  }
+}
