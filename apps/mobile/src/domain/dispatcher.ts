@@ -1,6 +1,7 @@
-import type { AppAction } from "../hooks/useAppState";
+import type { AppAction } from "./state";
 import { createMessageId } from "./id";
-import { errorMessage, parseHistory, type InboundMessage, type OutboundMessage } from "./protocol";
+import { parseHistory } from "./history";
+import { errorMessage, type InboundMessage, type OutboundMessage } from "./protocol";
 
 export type TunnelCmd = { type: "send"; hostId: string; msg: OutboundMessage };
 

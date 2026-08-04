@@ -1,12 +1,6 @@
-export type User = { id: number; username: string; role: string };
-export type Host = {
-  id: string;
-  displayName: string;
-  hostname: string;
-  os: string;
-  arch: string;
-  online: boolean;
-};
+import type { Host, User } from "./domain/types";
+
+export type { Host, User };
 
 export function relayBases(endpoint: string) {
   const value = endpoint.trim().replace(/\/$/, "");
