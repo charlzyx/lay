@@ -121,7 +121,8 @@ export default function App() {
   const sendMessage = useCallback(() => {
     const body = chat.input.trim();
     const hostId = activeHostRef.current;
-    if (chat.streaming || (!body && !chat.images.length) || !hostId) return;
+    if (!hostId) { dispatch({ type: "SET_NOTICE", notice: "未连接设备，请重新进入会话" }); return; }
+    if (chat.streaming || (!body && !chat.images.length)) return;
     const message = body || "请查看附件图片。";
     const id = createMessageId();
     dispatch({ type: "CHAT_ADD_MESSAGE", message: { id, role: "user", text: message, images: chat.images.map((img) => img.uri) } });
@@ -156,10 +157,11 @@ export default function App() {
   }, [relay.url, relay.pairingCode, auth.token, refreshHosts]);
 
   const openSession = useCallback((s: Session, hostId: string) => {
+    if (!hostId || !s.id) { dispatch({ type: "FAIL", message: "无法打开会话" }); return; }
     activeHostRef.current = hostId;
     directoryRef.current = s.directory;
     tunnel.send(hostId, { type: s.running ? "session.attach" : "session.resume", id: createMessageId(), sessionId: s.id });
-  }, [tunnel]);
+  }, [tunnel, dispatch]);
 
   const createSession = useCallback((projectId: string, hostId: string) => {
     activeHostRef.current = hostId;
@@ -274,7 +276,7 @@ export default function App() {
                     const proj = allProjects.find((p) => p.id === projectId);
                     if (proj) createSession(projectId, proj.hostId);
                   }}
-                  onOpen={(s) => s.hostId && openSession(s, s.hostId)}
+                  onOpen={(s) => openSession(s, s.hostId!)}
                 />
               )}
               {nav.page === "sessions" && (
@@ -284,7 +286,7 @@ export default function App() {
                   sessions={allSessions}
                   projectFilter={session.projectFilter}
                   onProjectFilter={(v) => dispatch({ type: "SET_PROJECT_FILTER", id: v })}
-                  onOpen={(s) => s.hostId && openSession(s, s.hostId)}
+                  onOpen={(s) => openSession(s, s.hostId!)}
                 />
               )}
               {nav.page === "me" && (
