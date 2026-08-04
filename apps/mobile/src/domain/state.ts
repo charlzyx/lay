@@ -1,5 +1,11 @@
 import type { ChatMessage, Host, Page, Project, PromptImage, Session, User } from "./types";
 
+export type HostSlot = {
+  projects: Project[];
+  sessions: Session[];
+  directory: string;
+};
+
 export type AppState = {
   auth: {
     configured: boolean;
@@ -18,21 +24,17 @@ export type AppState = {
     list: Host[];
     activeId: string;
     connectedIds: string[];
+    slots: Record<string, HostSlot>;
   };
   nav: {
     page: Page;
     chatOpen: boolean;
   };
   conn: {
-    connected: boolean;
     status: string;
     notice: string;
   };
   session: {
-    projects: Project[];
-    sessions: Session[];
-    directory: string;
-    loadedHost: string;
     expandedProject: string;
     projectName: string;
     projectDirectory: string;
@@ -61,22 +63,16 @@ export type AppAction =
   | { type: "SET_RELAY_URL"; url: string }
   | { type: "SET_PAIRING_CODE"; code: string }
   | { type: "HOSTS_SET"; hosts: Host[]; setActive?: boolean }
-  | { type: "HOST_SELECT"; id: string; connected: boolean }
+  | { type: "HOST_SELECT"; id: string }
   | { type: "HOST_CONNECTED"; id: string }
   | { type: "HOST_DISCONNECTED"; id: string }
+  | { type: "HOST_SLOT_UPDATE"; hostId: string; slot: Partial<HostSlot> }
   | { type: "SET_PAGE"; page: Page }
   | { type: "OPEN_CHAT" }
   | { type: "CLOSE_CHAT" }
-  | { type: "CONNECTING" }
-  | { type: "CONNECTED" }
-  | { type: "DISCONNECTED" }
   | { type: "SET_STATUS"; status: string }
   | { type: "SET_NOTICE"; notice: string }
   | { type: "FAIL"; message: string }
-  | { type: "PROJECTS_LOADED"; projects: Project[]; hostId: string }
-  | { type: "SESSIONS_MERGE"; sessions: Session[] }
-  | { type: "SESSION_CREATED_OR_RESUMED"; session: Session }
-  | { type: "SET_DIRECTORY"; directory: string }
   | { type: "SET_EXPANDED_PROJECT"; id: string }
   | { type: "SET_PROJECT_NAME"; name: string }
   | { type: "SET_PROJECT_DIRECTORY"; directory: string }
@@ -89,5 +85,4 @@ export type AppAction =
   | { type: "CHAT_START_STREAMING" }
   | { type: "CHAT_STOP_STREAMING" }
   | { type: "CHAT_CLEAR" }
-  | { type: "TOGGLE_THEME" }
-  | { type: "CLEAR_SESSION_DATA" };
+  | { type: "TOGGLE_THEME" };

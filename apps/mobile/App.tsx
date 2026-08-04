@@ -50,26 +50,34 @@ export default function App() {
   const tunnelRef = useRef<ReturnType<typeof useTunnel> | null>(null);
 
   const handleMessage = useCallback((hostId: string, msg: InboundMessage) => {
-    const result = dispatchInbound(msg, hostId, hostId === hosts.activeId);
+    const result = dispatchInbound(msg, hostId);
     for (const action of result.actions) dispatch(action);
     for (const cmd of result.tunnelCmds) {
       if (cmd.type === "send") tunnelRef.current?.send(cmd.hostId, cmd.msg);
     }
-  }, [hosts.activeId]);
+  }, []);
 
   const tunnel = useTunnel({
     onMessage: handleMessage,
-    onError: (hostId) => { if (hostId === hosts.activeId) dispatch({ type: "FAIL", message: "WebSocket 连接错误" }); },
+    onError: () => {},
     onClose: (hostId) => dispatch({ type: "HOST_DISCONNECTED", id: hostId }),
   });
   tunnelRef.current = tunnel;
+
+  const connectAllHosts = useCallback((hostList: Host[], token: string, endpoint: string) => {
+    const wsBase = relayBases(endpoint.trim().replace(/\/$/, "")).ws;
+    for (const host of hostList) {
+      if (host.online) tunnel.connect(host.id, token, endpoint, wsBase);
+    }
+  }, [tunnel]);
 
   const refreshHosts = useCallback(async (token: string) => {
     try {
       const result = await api<{ hosts: Host[] }>(relay.url, "/v1/hosts", { headers: { Authorization: `Bearer ${token}` } });
       dispatch({ type: "HOSTS_SET", hosts: result.hosts, setActive: true });
+      connectAllHosts(result.hosts, token, relay.url);
     } catch { /* non-critical */ }
-  }, [relay.url]);
+  }, [relay.url, connectAllHosts]);
 
   const restore = useCallback(async () => {
     try {
@@ -85,11 +93,12 @@ export default function App() {
         api<{ hosts: Host[] }>(endpoint, "/v1/hosts", { headers: { Authorization: `Bearer ${saved}` } }),
       ]);
       dispatch({ type: "AUTH_AUTHENTICATED", token: saved, user: { id: me.user.id, username: me.user.username, role: me.user.role }, hosts: result.hosts });
+      connectAllHosts(result.hosts, saved, endpoint);
     } catch (error) {
       if (error instanceof Error && error.message === "valid session required") { await clearSession(); dispatch({ type: "AUTH_LOCKED", locked: false }); }
       dispatch({ type: "AUTH_CONFIGURED" });
     }
-  }, []);
+  }, [connectAllHosts]);
 
   useEffect(() => { restore(); return () => tunnel.closeAll(); }, []);
 
@@ -107,34 +116,26 @@ export default function App() {
     }
   }, [relay.url, auth.username, auth.password, auth.biometric, refreshHosts]);
 
-  const connect = useCallback((hostId: string) => {
-    const endpoint = relay.url.trim().replace(/\/$/, "");
-    saveEndpoint(endpoint);
-    dispatch({ type: "CLEAR_SESSION_DATA" });
-    dispatch({ type: "HOST_SELECT", id: hostId, connected: false });
-    dispatch({ type: "CONNECTING" });
-    tunnel.connect(hostId, auth.token, endpoint, relayBases(endpoint).ws);
-  }, [relay.url, auth.token, tunnel]);
-
   const sendMessage = useCallback(() => {
     const body = chat.input.trim();
-    if (!conn.connected || chat.streaming || (!body && !chat.images.length)) return;
+    if (chat.streaming || (!body && !chat.images.length)) return;
+    if (!hosts.activeId) return;
     const message = body || "请查看附件图片。";
     const id = createMessageId();
     dispatch({ type: "CHAT_ADD_MESSAGE", message: { id, role: "user", text: message, images: chat.images.map((img) => img.uri) } });
     tunnel.send(hosts.activeId, { type: "prompt", id, message, images: chat.images.map(({ data, mimeType }) => ({ type: "image", data, mimeType })) });
     dispatch({ type: "CHAT_SET_INPUT", input: "" });
     dispatch({ type: "CHAT_SET_IMAGES", images: [] });
-  }, [conn.connected, chat, hosts.activeId, tunnel]);
+  }, [chat, hosts.activeId, tunnel]);
 
   const pickImages = useCallback(async () => {
-    if (!conn.connected || chat.streaming) return;
+    if (chat.streaming) return;
     const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], allowsMultipleSelection: true, selectionLimit: MAX_IMAGES, base64: true, quality: 0.55 });
     if (result.canceled) return;
     const next: PromptImage[] = result.assets.flatMap((asset) => asset.base64 && asset.base64.length <= MAX_IMAGE_DATA ? [{ uri: asset.uri, data: asset.base64, mimeType: asset.mimeType || "image/jpeg" }] : []);
     if (!next.length) { dispatch({ type: "SET_NOTICE", notice: "图片过大，请选择较小的图片" }); return; }
     dispatch({ type: "CHAT_SET_IMAGES", images: next.slice(0, MAX_IMAGES) });
-  }, [conn.connected, chat.streaming]);
+  }, [chat.streaming]);
 
   const toggleBiometric = useCallback(async () => {
     const next = !auth.biometric;
@@ -152,30 +153,30 @@ export default function App() {
     } catch { /* non-critical */ }
   }, [relay.url, relay.pairingCode, auth.token, refreshHosts]);
 
+  const selectDevice = useCallback((id: string) => {
+    if (id === hosts.activeId) return;
+    dispatch({ type: "HOST_SELECT", id });
+  }, [hosts.activeId]);
+
   const openSession = useCallback((s: Session) => {
-    if (!conn.connected) return;
+    if (!hosts.activeId) return;
     tunnel.send(hosts.activeId, { type: s.running ? "session.attach" : "session.resume", id: createMessageId(), sessionId: s.id });
-  }, [conn.connected, hosts.activeId, tunnel]);
+  }, [hosts.activeId, tunnel]);
 
   const createSession = useCallback((projectId: string) => {
-    if (!conn.connected) return;
+    if (!hosts.activeId) return;
     tunnel.send(hosts.activeId, { type: "session.create", id: createMessageId(), projectId });
-  }, [conn.connected, hosts.activeId, tunnel]);
+  }, [hosts.activeId, tunnel]);
 
   const addProject = useCallback(() => {
-    if (session.projectDirectory.trim()) {
-      tunnel.send(hosts.activeId, { type: "project.add", id: createMessageId(), name: session.projectName.trim(), directory: session.projectDirectory.trim() });
-    }
+    if (!hosts.activeId || !session.projectDirectory.trim()) return;
+    tunnel.send(hosts.activeId, { type: "project.add", id: createMessageId(), name: session.projectName.trim(), directory: session.projectDirectory.trim() });
   }, [session.projectDirectory, session.projectName, hosts.activeId, tunnel]);
 
-  const handleHostSelect = useCallback((id: string) => {
-    if (id === hosts.activeId) return;
-    const alive = hosts.connectedIds.includes(id);
-    dispatch({ type: "HOST_SELECT", id, connected: alive });
-    if (alive) tunnel.send(id, { type: "projects.list", id: createMessageId() });
-  }, [hosts.activeId, hosts.connectedIds, tunnel]);
-
   const colors = palettes[ui.theme];
+  const activeSlot = hosts.slots[hosts.activeId];
+
+  // --- render ---
 
   if (!auth.configured) {
     return (
@@ -215,13 +216,16 @@ export default function App() {
     </View>
   );
 
-  const wrapped = (
+  return (
     <ColorContext.Provider value={colors}>
       {nav.chatOpen ? (
         <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
           <StatusBar style={ui.theme === "dark" ? "light" : "dark"} />
           <Chat
-            connected={conn.connected} streaming={chat.streaming} directory={session.directory} notice={conn.notice}
+            connected={hosts.connectedIds.includes(hosts.activeId)}
+            streaming={chat.streaming}
+            directory={activeSlot?.directory || ""}
+            notice={conn.notice}
             messages={chat.messages} input={chat.input} images={chat.images} listRef={listRef}
             onBack={() => dispatch({ type: "CLOSE_CHAT" })}
             onInputChange={(v) => dispatch({ type: "CHAT_SET_INPUT", input: v })}
@@ -240,7 +244,9 @@ export default function App() {
               <Header title={nav.page === "projects" ? "项目" : nav.page === "sessions" ? "会话" : "我的"} subtitle={subtitle} />
               {nav.page === "projects" && (
                 <Projects
-                  connected={conn.connected} projects={session.projects} sessions={session.sessions}
+                  connected={hosts.connectedIds.includes(hosts.activeId)}
+                  projects={activeSlot?.projects || []}
+                  sessions={activeSlot?.sessions || []}
                   name={session.projectName} directory={session.projectDirectory} expanded={session.expandedProject}
                   onNameChange={(v) => dispatch({ type: "SET_PROJECT_NAME", name: v })}
                   onDirectoryChange={(v) => dispatch({ type: "SET_PROJECT_DIRECTORY", directory: v })}
@@ -250,8 +256,9 @@ export default function App() {
               )}
               {nav.page === "sessions" && (
                 <Sessions
-                  connected={conn.connected} hosts={hosts.list} projects={session.projects} sessions={session.sessions}
-                  selectedHost={hosts.activeId} loadedHost={session.loadedHost}
+                  connected={hosts.connectedIds.includes(hosts.activeId)}
+                  hosts={hosts.list} projects={activeSlot?.projects || []} sessions={activeSlot?.sessions || []}
+                  selectedHost={hosts.activeId} loadedHost={hosts.activeId}
                   deviceFilter={session.deviceFilter} projectFilter={session.projectFilter}
                   onDeviceFilter={(v) => dispatch({ type: "SET_DEVICE_FILTER", id: v })}
                   onProjectFilter={(v) => dispatch({ type: "SET_PROJECT_FILTER", id: v })}
@@ -260,14 +267,12 @@ export default function App() {
               )}
               {nav.page === "me" && (
                 <Me
-                  user={auth.user!} hosts={hosts.list} hostId={hosts.activeId}
-                  connected={conn.connected} status={conn.status} relayUrl={relay.url}
-                  pairingCode={relay.pairingCode} biometric={auth.biometric} dark={ui.theme === "dark"}
-                  onHostSelect={handleHostSelect}
+                  user={auth.user!} hosts={hosts.list} hostId={hosts.activeId} connectedIds={hosts.connectedIds}
+                  status={conn.status} relayUrl={relay.url} pairingCode={relay.pairingCode}
+                  biometric={auth.biometric} dark={ui.theme === "dark"}
+                  onHostSelect={selectDevice}
                   onPairingChange={(v) => dispatch({ type: "SET_PAIRING_CODE", code: v })}
                   onPair={pairDevice}
-                  onConnect={() => connect(hosts.activeId)}
-                  onDisconnect={() => { tunnel.disconnect(hosts.activeId); dispatch({ type: "HOST_DISCONNECTED", id: hosts.activeId }); }}
                   onRelayChange={(v) => dispatch({ type: "SET_RELAY_URL", url: v })}
                   onThemeToggle={() => dispatch({ type: "TOGGLE_THEME" })}
                   onBiometricToggle={toggleBiometric} onLogout={logout}
@@ -280,8 +285,6 @@ export default function App() {
       )}
     </ColorContext.Provider>
   );
-
-  return wrapped;
 }
 
 const styles = StyleSheet.create({

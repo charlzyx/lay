@@ -1,37 +1,41 @@
 import { createMessageId } from "../domain/id";
-import type { AppAction, AppState } from "../domain/state";
+import type { AppAction, AppState, HostSlot } from "../domain/state";
 import type { MessageRole, Page, Session } from "../domain/types";
 
-export type { AppAction, AppState } from "../domain/state";
+export type { AppAction, AppState, HostSlot } from "../domain/state";
+
+const emptySlot = (): HostSlot => ({ projects: [], sessions: [], directory: "" });
 
 export function createInitialState(relayUrl: string): AppState {
   return {
     auth: { configured: false, locked: false, biometric: true, token: "", user: null, username: "", password: "" },
     relay: { url: relayUrl, pairingCode: "" },
-    hosts: { list: [], activeId: "", connectedIds: [] },
+    hosts: { list: [], activeId: "", connectedIds: [], slots: {} },
     nav: { page: "sessions", chatOpen: false },
-    conn: { connected: false, status: "未连接", notice: "" },
-    session: {
-      projects: [], sessions: [], directory: "", loadedHost: "",
-      expandedProject: "", projectName: "", projectDirectory: "",
-      deviceFilter: "", projectFilter: "",
-    },
+    conn: { status: "未连接", notice: "" },
+    session: { expandedProject: "", projectName: "", projectDirectory: "", deviceFilter: "", projectFilter: "" },
     chat: { messages: [], input: "", images: [], streaming: false, streamKey: "" },
     ui: { theme: "light" },
   };
 }
 
-function setActiveHost(state: AppState, hosts: { id: string }[]): AppState {
-  const activeId = hosts[0]?.id || "";
+function slotFor(state: AppState, hostId: string): HostSlot {
+  return state.hosts.slots[hostId] || emptySlot();
+}
+
+function updateSlot(state: AppState, hostId: string, patch: Partial<HostSlot>): AppState {
+  const current = slotFor(state, hostId);
   return {
     ...state,
-    hosts: { ...state.hosts, list: hosts as AppState["hosts"]["list"], activeId },
-    session: { ...state.session, deviceFilter: activeId },
+    hosts: {
+      ...state.hosts,
+      slots: { ...state.hosts.slots, [hostId]: { ...current, ...patch } },
+    },
   };
 }
 
 function mergeSessions(existing: Session[], incoming: Session[]): Session[] {
-  return [...existing.filter((old) => !incoming.some((s) => s.id === old.id)), ...incoming].sort(
+  return [...existing.filter((o) => !incoming.some((s) => s.id === o.id)), ...incoming].sort(
     (a, b) => b.createdAt.localeCompare(a.createdAt),
   );
 }
@@ -42,18 +46,13 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, auth: { ...state.auth, configured: true } };
 
     case "AUTH_AUTHENTICATED": {
-      const base = setActiveHost(state, action.hosts);
+      const activeId = action.hosts[0]?.id || "";
       return {
-        ...base,
-        auth: {
-          ...base.auth,
-          configured: true,
-          locked: false,
-          token: action.token,
-          user: action.user,
-          password: "",
-        },
-        nav: action.navigateToMe ? { ...base.nav, page: "me" as Page } : base.nav,
+        ...state,
+        auth: { ...state.auth, configured: true, locked: false, token: action.token, user: action.user, password: "" },
+        hosts: { ...state.hosts, list: action.hosts, activeId, slots: {} },
+        session: { ...state.session, deviceFilter: activeId },
+        nav: action.navigateToMe ? { ...state.nav, page: "me" as Page } : state.nav,
       };
     }
 
@@ -61,10 +60,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, auth: { ...state.auth, locked: action.locked } };
 
     case "AUTH_LOGOUT":
-      return {
-        ...createInitialState(state.relay.url),
-        auth: { ...createInitialState(state.relay.url).auth, configured: true },
-      };
+      return { ...createInitialState(state.relay.url), auth: { ...createInitialState(state.relay.url).auth, configured: true } };
 
     case "AUTH_SET_FIELD":
       return { ...state, auth: { ...state.auth, [action.field]: action.value } };
@@ -79,31 +75,19 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, relay: { ...state.relay, pairingCode: action.code } };
 
     case "HOSTS_SET": {
-      if (action.setActive && action.hosts[0]) {
-        return setActiveHost(state, action.hosts);
-      }
-      return { ...state, hosts: { ...state.hosts, list: action.hosts } };
+      const activeId = (action.setActive && action.hosts[0]) ? action.hosts[0].id : state.hosts.activeId;
+      return {
+        ...state,
+        hosts: { ...state.hosts, list: action.hosts, activeId },
+        session: { ...state.session, deviceFilter: activeId },
+      };
     }
 
     case "HOST_SELECT":
       return {
         ...state,
         hosts: { ...state.hosts, activeId: action.id },
-        conn: {
-          ...state.conn,
-          connected: action.connected,
-          notice: "",
-          status: action.connected ? "已连接" : "已选择设备，请连接",
-        },
-        session: {
-          ...state.session,
-          loadedHost: action.connected ? action.id : "",
-          projects: action.connected ? state.session.projects : [],
-          sessions: action.connected ? state.session.sessions : [],
-          deviceFilter: action.id,
-          projectFilter: "",
-        },
-        chat: { ...state.chat, streaming: false, streamKey: "" },
+        session: { ...state.session, deviceFilter: action.id, projectFilter: "" },
       };
 
     case "HOST_CONNECTED":
@@ -115,23 +99,26 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             ? state.hosts.connectedIds
             : [...state.hosts.connectedIds, action.id],
         },
-        conn:
-          state.hosts.activeId === action.id
-            ? { ...state.conn, connected: true, status: "已连接", notice: "" }
-            : state.conn,
+        conn: { ...state.conn, status: "已连接", notice: "" },
       };
 
-    case "HOST_DISCONNECTED": {
-      const isActive = state.hosts.activeId === action.id;
+    case "HOST_DISCONNECTED":
       return {
         ...state,
         hosts: {
           ...state.hosts,
           connectedIds: state.hosts.connectedIds.filter((id) => id !== action.id),
         },
-        conn: isActive ? { ...state.conn, connected: false, status: "已断开" } : state.conn,
-        chat: isActive ? { ...state.chat, streaming: false, streamKey: "" } : state.chat,
       };
+
+    case "HOST_SLOT_UPDATE": {
+      let next = updateSlot(state, action.hostId, action.slot);
+      const slot = next.hosts.slots[action.hostId];
+      if (action.slot.sessions && slot) {
+        const merged = mergeSessions(slotFor(state, action.hostId).sessions, action.slot.sessions);
+        next = updateSlot(next, action.hostId, { sessions: merged });
+      }
+      return next;
     }
 
     case "SET_PAGE":
@@ -143,19 +130,6 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     case "CLOSE_CHAT":
       return { ...state, nav: { ...state.nav, chatOpen: false } };
 
-    case "CONNECTING":
-      return { ...state, conn: { connected: false, status: "连接中", notice: "" } };
-
-    case "CONNECTED":
-      return { ...state, conn: { connected: true, status: "已连接", notice: "" } };
-
-    case "DISCONNECTED":
-      return {
-        ...state,
-        conn: { ...state.conn, connected: false, status: "已断开" },
-        chat: { ...state.chat, streaming: false, streamKey: "" },
-      };
-
     case "SET_STATUS":
       return { ...state, conn: { ...state.conn, status: action.status } };
 
@@ -164,33 +138,6 @@ export function appReducer(state: AppState, action: AppAction): AppState {
 
     case "FAIL":
       return { ...state, conn: { ...state.conn, notice: action.message, status: "错误" } };
-
-    case "PROJECTS_LOADED":
-      return {
-        ...state,
-        session: { ...state.session, projects: action.projects, sessions: [], loadedHost: action.hostId },
-      };
-
-    case "SESSIONS_MERGE":
-      return {
-        ...state,
-        session: {
-          ...state.session,
-          sessions: mergeSessions(state.session.sessions, action.sessions),
-        },
-      };
-
-    case "SESSION_CREATED_OR_RESUMED":
-      return {
-        ...state,
-        session: {
-          ...state.session,
-          sessions: [action.session, ...state.session.sessions.filter((s) => s.id !== action.session.id)],
-        },
-      };
-
-    case "SET_DIRECTORY":
-      return { ...state, session: { ...state.session, directory: action.directory } };
 
     case "SET_EXPANDED_PROJECT":
       return { ...state, session: { ...state.session, expandedProject: action.id } };
@@ -219,15 +166,11 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           chat: {
             ...state.chat,
             streamKey: key,
-            messages: [
-              ...state.chat.messages,
-              {
-                id: key,
-                role: "assistant" as MessageRole,
-                text: action.thinking ? "" : action.delta,
-                reasoning: action.thinking ? action.delta : undefined,
-              },
-            ],
+            messages: [...state.chat.messages, {
+              id: key, role: "assistant" as MessageRole,
+              text: action.thinking ? "" : action.delta,
+              reasoning: action.thinking ? action.delta : undefined,
+            }],
           },
         };
       }
@@ -236,11 +179,9 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         chat: {
           ...state.chat,
           messages: state.chat.messages.map((m) =>
-            m.id !== key
-              ? m
-              : action.thinking
-                ? { ...m, reasoning: (m.reasoning || "") + action.delta }
-                : { ...m, text: m.text + action.delta },
+            m.id !== key ? m : action.thinking
+              ? { ...m, reasoning: (m.reasoning || "") + action.delta }
+              : { ...m, text: m.text + action.delta },
           ),
         },
       };
@@ -253,31 +194,16 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, chat: { ...state.chat, images: action.images } };
 
     case "CHAT_START_STREAMING":
-      return {
-        ...state,
-        chat: { ...state.chat, streaming: true, streamKey: createMessageId() },
-        conn: { ...state.conn, status: "Pi 正在回复" },
-      };
+      return { ...state, chat: { ...state.chat, streaming: true, streamKey: createMessageId() }, conn: { ...state.conn, status: "Pi 正在回复" } };
 
     case "CHAT_STOP_STREAMING":
-      return {
-        ...state,
-        chat: { ...state.chat, streaming: false, streamKey: "" },
-        conn: { ...state.conn, status: "已连接" },
-      };
+      return { ...state, chat: { ...state.chat, streaming: false, streamKey: "" }, conn: { ...state.conn, status: "已连接" } };
 
     case "CHAT_CLEAR":
       return { ...state, chat: { ...state.chat, messages: [], input: "", images: [], streaming: false, streamKey: "" } };
 
     case "TOGGLE_THEME":
       return { ...state, ui: { ...state.ui, theme: state.ui.theme === "light" ? "dark" : "light" } };
-
-    case "CLEAR_SESSION_DATA":
-      return {
-        ...state,
-        session: { ...state.session, projects: [], sessions: [], loadedHost: "" },
-        chat: { ...state.chat, messages: [] },
-      };
 
     default:
       return state;
