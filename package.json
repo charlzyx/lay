@@ -1,0 +1,13 @@
+{
+  "name": "lay",
+  "private": true,
+  "packageManager": "pnpm@11.13.0",
+  "scripts": {
+    "dev": "pnpm --filter @lay/web dev",
+    "build": "pnpm --filter @lay/web build",
+    "typecheck": "pnpm --filter @lay/web typecheck",
+    "mobile:start": "npm --prefix apps/mobile start",
+    "mobile:android": "npm --prefix apps/mobile run android",
+    "mobile:typecheck": "npm --prefix apps/mobile run typecheck"
+  }
+}

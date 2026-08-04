@@ -1,0 +1,273 @@
+package connector
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+
+	"github.com/gorilla/websocket"
+)
+
+type sessionCommand struct {
+	ID        json.RawMessage `json:"id,omitempty"`
+	Type      string          `json:"type"`
+	ProjectID string          `json:"projectId,omitempty"`
+	SessionID string          `json:"sessionId,omitempty"`
+	Name      string          `json:"name,omitempty"`
+	Directory string          `json:"directory,omitempty"`
+}
+
+type bridgeErrorResponse struct {
+	Type    string `json:"type"`
+	ID      any    `json:"id,omitempty"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func (c *Connector) runManagedPiTunnel(socket *clientSocket) {
+	if c.piSessions == nil {
+		writeBridgeError(socket, nil, "UNAVAILABLE", "Pi session manager is unavailable")
+		return
+	}
+	if socket.json(map[string]any{"type": "bridge.ready", "adapter": "pi", "version": 2, "mode": "projects"}) != nil {
+		return
+	}
+	var attached *managedPiSession
+	defer func() {
+		if attached != nil {
+			attached.detach(socket)
+		}
+	}()
+	for {
+		kind, data, err := socket.conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		if kind != websocket.TextMessage {
+			writeBridgeError(socket, nil, "BAD_COMMAND", "text JSON commands only")
+			continue
+		}
+		var envelope struct {
+			ID   json.RawMessage `json:"id,omitempty"`
+			Type string          `json:"type"`
+		}
+		if json.Unmarshal(data, &envelope) != nil || envelope.Type == "" {
+			writeBridgeError(socket, nil, "BAD_COMMAND", "command must be a valid JSON object")
+			continue
+		}
+		command := sessionCommand{ID: envelope.ID, Type: envelope.Type}
+		if !isPiCommand(envelope.Type) {
+			command, err = parseSessionCommand(data)
+			if err != nil {
+				writeBridgeError(socket, nil, "BAD_COMMAND", err.Error())
+				continue
+			}
+		}
+		id := rawID(command.ID)
+		switch command.Type {
+		case "projects.list":
+			_ = socket.json(map[string]any{"id": id, "type": "projects.list.result", "projects": c.piSessions.listProjects()})
+		case "project.add":
+			project, addErr := c.piSessions.addProject(command.Name, command.Directory)
+			if addErr != nil {
+				writeBridgeError(socket, id, projectErrorCode(addErr), addErr.Error())
+				continue
+			}
+			_ = socket.json(map[string]any{"id": id, "type": "project.added", "project": project})
+		case "project.remove":
+			if removeErr := c.piSessions.removeProject(command.ProjectID); removeErr != nil {
+				writeBridgeError(socket, id, projectErrorCode(removeErr), removeErr.Error())
+				continue
+			}
+			_ = socket.json(map[string]any{"id": id, "type": "project.removed", "projectId": command.ProjectID})
+		case "sessions.list":
+			sessions, listErr := c.piSessions.listSessions(command.ProjectID)
+			if listErr != nil {
+				writeBridgeError(socket, id, "PROJECT_NOT_FOUND", listErr.Error())
+				continue
+			}
+			_ = socket.json(map[string]any{"id": id, "type": "sessions.list.result", "projectId": command.ProjectID, "sessions": sessions})
+		case "sessions.discover":
+			sessions, discoverErr := c.piSessions.discoverSessions(command.ProjectID)
+			if discoverErr != nil {
+				writeBridgeError(socket, id, projectErrorCode(discoverErr), discoverErr.Error())
+				continue
+			}
+			_ = socket.json(map[string]any{"id": id, "type": "sessions.discover.result", "projectId": command.ProjectID, "sessions": sessions})
+		case "session.import":
+			session, importErr := c.piSessions.importSession(command.ProjectID, command.SessionID)
+			if importErr != nil {
+				writeBridgeError(socket, id, sessionErrorCode(importErr), importErr.Error())
+				continue
+			}
+			_ = socket.json(map[string]any{"id": id, "type": "session.imported", "session": session.info()})
+		case "session.create":
+			session, createErr := c.piSessions.createSession(command.ProjectID)
+			if createErr != nil {
+				writeBridgeError(socket, id, sessionErrorCode(createErr), createErr.Error())
+				continue
+			}
+			_ = socket.json(map[string]any{"id": id, "type": "session.created", "session": session.info()})
+		case "session.resume":
+			session, resumeErr := c.piSessions.resumeSession(command.SessionID)
+			if resumeErr != nil {
+				writeBridgeError(socket, id, sessionErrorCode(resumeErr), resumeErr.Error())
+				continue
+			}
+			_ = socket.json(map[string]any{"id": id, "type": "session.resumed", "session": session.info()})
+		case "session.attach":
+			session, ok := c.piSessions.get(command.SessionID)
+			if !ok {
+				writeBridgeError(socket, id, "SESSION_NOT_FOUND", "session not found")
+				continue
+			}
+			if attached != nil && attached != session {
+				attached.detach(socket)
+			}
+			if attachErr := session.attach(socket); attachErr != nil {
+				writeBridgeError(socket, id, "SESSION_NOT_RUNNING", attachErr.Error())
+				continue
+			}
+			attached = session
+			_ = socket.json(map[string]any{"id": id, "type": "session.attached", "session": session.info()})
+		case "session.detach":
+			if attached != nil {
+				attached.detach(socket)
+				attached = nil
+			}
+			_ = socket.json(map[string]any{"id": id, "type": "session.detached"})
+		case "session.stop":
+			session, ok := c.piSessions.get(command.SessionID)
+			if !ok {
+				writeBridgeError(socket, id, "SESSION_NOT_FOUND", "session not found")
+				continue
+			}
+			session.stop()
+			_ = socket.json(map[string]any{"id": id, "type": "session.stopped", "sessionId": command.SessionID})
+		case "prompt", "abort", "get_state", "get_messages":
+			if attached == nil {
+				writeBridgeError(socket, id, "NO_SESSION", "attach a session first")
+				continue
+			}
+			parsed, commandErr := parsePiCommand(data)
+			if commandErr != nil {
+				writeBridgeError(socket, id, "BAD_COMMAND", commandErr.Error())
+				continue
+			}
+			if writeErr := attached.write(parsed); writeErr != nil {
+				writeBridgeError(socket, id, "SESSION_NOT_RUNNING", writeErr.Error())
+			}
+		default:
+			writeBridgeError(socket, id, "BAD_COMMAND", "command is not allowed")
+		}
+	}
+}
+
+func parseSessionCommand(data []byte) (sessionCommand, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var command sessionCommand
+	if err := decoder.Decode(&command); err != nil {
+		return command, errors.New("command must be a valid JSON object")
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return command, errors.New("command must contain exactly one JSON object")
+	}
+	if command.Type == "" {
+		return command, errors.New("command type is required")
+	}
+	if len(command.ID) > 0 && rawID(command.ID) == nil {
+		return command, errors.New("command id must be a string or number")
+	}
+	switch command.Type {
+	case "projects.list":
+		if command.ProjectID != "" || command.SessionID != "" || command.Name != "" || command.Directory != "" {
+			return command, errors.New("unexpected command fields")
+		}
+	case "project.add":
+		if command.Directory == "" || command.ProjectID != "" || command.SessionID != "" {
+			return command, errors.New("directory is required")
+		}
+	case "project.remove":
+		if command.ProjectID == "" || command.SessionID != "" || command.Name != "" || command.Directory != "" {
+			return command, errors.New("projectId is required")
+		}
+	case "sessions.list", "sessions.discover":
+		if command.ProjectID == "" || command.SessionID != "" || command.Name != "" || command.Directory != "" {
+			return command, errors.New("projectId is required")
+		}
+	case "session.create":
+		if command.ProjectID == "" || command.SessionID != "" || command.Name != "" || command.Directory != "" {
+			return command, errors.New("projectId is required")
+		}
+	case "session.import":
+		if command.ProjectID == "" || command.SessionID == "" || command.Name != "" || command.Directory != "" {
+			return command, errors.New("projectId and sessionId are required")
+		}
+	case "session.resume", "session.attach", "session.stop":
+		if command.SessionID == "" || command.ProjectID != "" || command.Name != "" || command.Directory != "" {
+			return command, errors.New("sessionId is required")
+		}
+	case "session.detach":
+		if command.ProjectID != "" || command.SessionID != "" || command.Name != "" || command.Directory != "" {
+			return command, errors.New("unexpected command fields")
+		}
+	default:
+		return command, errors.New("command is not allowed")
+	}
+	return command, nil
+}
+
+func isPiCommand(commandType string) bool {
+	switch commandType {
+	case "prompt", "abort", "get_state", "get_messages":
+		return true
+	default:
+		return false
+	}
+}
+
+func writeBridgeError(socket *clientSocket, id any, code, message string) {
+	_ = socket.json(bridgeErrorResponse{Type: "bridge.error", ID: id, Code: code, Message: message})
+}
+
+func projectErrorCode(err error) string {
+	switch err.Error() {
+	case "project not found":
+		return "PROJECT_NOT_FOUND"
+	case "project has running sessions":
+		return "PROJECT_BUSY"
+	case "project directory is already registered":
+		return "PROJECT_EXISTS"
+	default:
+		return "PROJECT_INVALID"
+	}
+}
+
+func sessionErrorCode(err error) string {
+	switch err.Error() {
+	case "project not found":
+		return "PROJECT_NOT_FOUND"
+	case "session not found":
+		return "SESSION_NOT_FOUND"
+	default:
+		return "PROCESS_START"
+	}
+}
+
+func rawID(value json.RawMessage) any {
+	if len(value) == 0 {
+		return nil
+	}
+	var result any
+	if json.Unmarshal(value, &result) != nil {
+		return nil
+	}
+	switch result.(type) {
+	case string, float64:
+		return result
+	default:
+		return nil
+	}
+}

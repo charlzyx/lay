@@ -1,0 +1,107 @@
+name: Release artifacts
+
+on:
+  push:
+    tags:
+      - v*
+
+permissions:
+  contents: write
+
+jobs:
+  go-binaries:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - command: lay-relay
+            goos: linux
+            goarch: amd64
+          - command: lay-relay
+            goos: linux
+            goarch: arm64
+          - command: lay-connector
+            goos: linux
+            goarch: amd64
+          - command: lay-connector
+            goos: linux
+            goarch: arm64
+          - command: lay-connector
+            goos: darwin
+            goarch: amd64
+          - command: lay-connector
+            goos: darwin
+            goarch: arm64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build archive
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          set -eu
+          name="${{ matrix.command }}-${{ matrix.goos }}-${{ matrix.goarch }}"
+          mkdir -p "dist/$name"
+          go build -trimpath -ldflags="-s -w" -o "dist/$name/${{ matrix.command }}" "./cmd/${{ matrix.command }}"
+          cp README.md "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          sha256sum "dist/$name.tar.gz" > "dist/$name.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.command }}-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+
+  android-apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+      - run: npm ci
+      - name: Build APK
+        working-directory: apps/mobile/android
+        run: ./gradlew --no-daemon assembleDebug
+      - name: Prepare APK
+        run: |
+          mkdir -p ../../dist
+          cp android/app/build/outputs/apk/debug/app-debug.apk "../../dist/lay-android-${{ github.ref_name }}.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android-apk
+          path: dist/*.apk
+          if-no-files-found: error
+
+  publish:
+    needs: [go-binaries, android-apk]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release/*
