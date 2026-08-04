@@ -38,7 +38,7 @@ export function dispatchInbound(msg: InboundMessage, hostId: string): DispatchRe
       break;
 
     case "projects.list.result":
-      actions.push({ type: "HOST_SLOT_UPDATE", hostId, slot: { projects: msg.projects, sessions: [] } });
+      actions.push({ type: "HOST_SLOT_UPDATE", hostId, slot: { projects: msg.projects } });
       for (const project of msg.projects) {
         send({ type: "sessions.list", id: `sessions-${project.id}`, projectId: project.id });
       }
