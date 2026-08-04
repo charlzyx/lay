@@ -1,34 +1,24 @@
-import { Pressable, Switch, Text, View } from "react-native";
+import { Pressable, StyleSheet, Switch, Text, View } from "react-native";
+import { useColors } from "../theme";
 
-export function Setting({
-  title,
-  description,
-  value,
-  onChange,
-  icon,
-}: {
-  title: string;
-  description: string;
-  value: boolean;
-  onChange: () => void;
-  icon?: React.ReactNode;
+export function Setting({ title, description, value, onChange, icon }: {
+  title: string; description: string; value: boolean; onChange: () => void; icon?: React.ReactNode;
 }) {
+  const c = useColors();
   return (
-    <Pressable
-      className="min-h-[66px] flex-row items-center justify-between gap-3 border-b border-[0.5px] border-border"
-      onPress={onChange}
-    >
-      <View className="flex-1">
-        <Text className="text-text text-base font-bold">{title}</Text>
-        <Text className="text-muted text-sm">{description}</Text>
+    <Pressable style={[styles.row, { borderBottomColor: c.border }]} onPress={onChange}>
+      <View style={styles.flex}>
+        <Text style={[styles.title, { color: c.text }]}>{title}</Text>
+        <Text style={[styles.desc, { color: c.muted }]}>{description}</Text>
       </View>
-      {icon || (
-        <Switch
-          value={value}
-          onValueChange={onChange}
-          trackColor={{ false: "#383151", true: "#5630dc" }}
-        />
-      )}
+      {icon || <Switch value={value} onValueChange={onChange} trackColor={{ false: c.border, true: c.accent }} />}
     </Pressable>
   );
 }
+
+const styles = StyleSheet.create({
+  row: { minHeight: 66, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
+  flex: { flex: 1 },
+  title: { fontSize: 16, fontWeight: "700" },
+  desc: { fontSize: 13, lineHeight: 19 },
+});

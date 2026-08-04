@@ -1,10 +1,18 @@
-import { Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
+import { useColors } from "../theme";
 
 export function Header({ title, subtitle }: { title: string; subtitle: string }) {
+  const c = useColors();
   return (
-    <View className="px-5 pt-3.5 pb-4 border-b border-[0.5px] border-border gap-0.5">
-      <Text className="text-muted text-xs font-bold tracking-wider">{subtitle}</Text>
-      <Text className="text-text text-3xl font-extrabold">{title}</Text>
+    <View style={[styles.wrap, { borderBottomColor: c.border }]}>
+      <Text style={[styles.eyebrow, { color: c.muted }]}>{subtitle}</Text>
+      <Text style={[styles.title, { color: c.text }]}>{title}</Text>
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  wrap: { paddingHorizontal: 20, paddingTop: 14, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth, gap: 2 },
+  eyebrow: { fontSize: 12, fontWeight: "700", letterSpacing: 0.3 },
+  title: { fontSize: 27, fontWeight: "800" },
+});

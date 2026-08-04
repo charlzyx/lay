@@ -1,115 +1,65 @@
 import { ArrowLeft, ImagePlus, X } from "lucide-react-native";
-import { FlatList, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { FlatList, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type { ChatMessage, PromptImage } from "../domain/types";
+import { useColors } from "../theme";
 import { Empty } from "./Empty";
 import { MessageBubble } from "./MessageBubble";
 
 export function Chat({
-  connected,
-  streaming,
-  directory,
-  notice,
-  messages,
-  input,
-  images,
-  listRef,
-  onBack,
-  onInputChange,
-  onPickImage,
-  onRemoveImage,
-  onSend,
-  onStop,
+  connected, streaming, directory, notice, messages, input, images, listRef,
+  onBack, onInputChange, onPickImage, onRemoveImage, onSend, onStop,
 }: {
-  connected: boolean;
-  streaming: boolean;
-  directory: string;
-  notice: string;
-  messages: ChatMessage[];
-  input: string;
-  images: PromptImage[];
+  connected: boolean; streaming: boolean; directory: string; notice: string;
+  messages: ChatMessage[]; input: string; images: PromptImage[];
   listRef: React.RefObject<FlatList<ChatMessage> | null>;
-  onBack: () => void;
-  onInputChange: (v: string) => void;
-  onPickImage: () => void;
-  onRemoveImage: (uri: string) => void;
-  onSend: () => void;
-  onStop: () => void;
+  onBack: () => void; onInputChange: (v: string) => void; onPickImage: () => void;
+  onRemoveImage: (uri: string) => void; onSend: () => void; onStop: () => void;
 }) {
+  const c = useColors();
+
   return (
-    <KeyboardAvoidingView
-      className="flex-1"
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
-    >
-      <View className="min-h-[58px] px-2.5 flex-row items-center border-b border-[0.5px] border-border">
-        <Pressable className="w-10 h-10 items-center justify-center" onPress={onBack}>
-          <ArrowLeft className="text-text" size={21} />
+    <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+      <View style={[styles.header, { borderBottomColor: c.border }]}>
+        <Pressable style={styles.iconBtn} onPress={onBack}>
+          <ArrowLeft color={c.text} size={21} />
         </Pressable>
-        <Text className="text-muted text-sm flex-1" numberOfLines={1}>
-          {directory || "会话"}
-        </Text>
+        <Text style={[styles.headerDir, { color: c.muted }]} numberOfLines={1}>{directory || "会话"}</Text>
       </View>
 
-      <FlatList
-        ref={listRef}
-        className="flex-1"
-        contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 14, paddingVertical: 18, gap: 8 }}
-        data={messages}
-        keyExtractor={(item) => item.id}
+      <FlatList ref={listRef} style={styles.list} contentContainerStyle={styles.messages}
+        data={messages} keyExtractor={(item) => item.id}
         renderItem={({ item }) => <MessageBubble message={item} />}
-        ListEmptyComponent={
-          <Empty text={connected ? "输入一条消息开始对话。" : "设备已断开。"} />
-        }
+        ListEmptyComponent={<Empty text={connected ? "输入一条消息开始对话。" : "设备已断开。"} />}
       />
 
-      {notice ? (
-        <Text className="text-error text-sm px-4.5 py-2">{notice}</Text>
-      ) : null}
+      {notice ? <Text style={[styles.notice, { color: c.error }]}>{notice}</Text> : null}
 
-      <View className="px-3.5 pt-2 pb-3 gap-2 border-t border-[0.5px] border-border bg-background">
+      <View style={[styles.composer, { borderTopColor: c.border, backgroundColor: c.background }]}>
         {images.length > 0 && (
-          <ScrollView horizontal contentContainerStyle={{ gap: 8 }}>
+          <ScrollView horizontal contentContainerStyle={styles.attachments}>
             {images.map((image) => (
               <View key={image.uri}>
-                <Image source={{ uri: image.uri }} className="w-[58px] h-[58px] rounded" />
-                <Pressable
-                  className="absolute -top-1 -right-1 w-5 h-5 rounded bg-text items-center justify-center"
-                  onPress={() => onRemoveImage(image.uri)}
-                >
-                  <X className="text-background" size={13} />
+                <Image source={{ uri: image.uri }} style={styles.thumb} />
+                <Pressable style={[styles.remove, { backgroundColor: c.text }]} onPress={() => onRemoveImage(image.uri)}>
+                  <X color={c.background} size={13} />
                 </Pressable>
               </View>
             ))}
           </ScrollView>
         )}
-
-        <View className="min-h-[104px] border-t border-[0.5px] border-border bg-surface p-2">
-          <TextInput
-            className="min-h-[58px] max-h-[130px] text-base leading-6 px-1 pt-2 text-text"
-            value={input}
-            onChangeText={onInputChange}
-            placeholder="Ask anything…"
-            placeholderTextColor="#aaa4c1"
-            editable={connected && !streaming}
-            multiline
-            textAlignVertical="top"
-            returnKeyType="send"
-            onSubmitEditing={onSend}
+        <View style={[styles.inputBox, { backgroundColor: c.surface, borderColor: c.border }]}>
+          <TextInput style={[styles.input, { color: c.text }]}
+            value={input} onChangeText={onInputChange} placeholder="Ask anything…"
+            placeholderTextColor={c.muted} editable={connected && !streaming}
+            multiline textAlignVertical="top" returnKeyType="send" onSubmitEditing={onSend}
           />
-          <View className="flex-row justify-between items-center">
-            <Pressable
-              className="w-10 h-10 items-center justify-center"
-              onPress={onPickImage}
-              disabled={!connected || streaming}
-            >
-              <ImagePlus className="text-accent" size={20} />
+          <View style={styles.actions}>
+            <Pressable style={styles.iconBtn} onPress={onPickImage} disabled={!connected || streaming}>
+              <ImagePlus color={c.accent} size={20} />
             </Pressable>
-            <Pressable
-              className={`min-h-[42px] px-3 rounded items-center justify-center ${
-                streaming ? "bg-error" : "bg-accent"
-              }`}
-              onPress={streaming ? onStop : onSend}
-            >
-              <Text className="text-white font-bold">{streaming ? "停止" : "发送"}</Text>
+            <Pressable style={[styles.sendBtn, { backgroundColor: streaming ? c.error : c.accent }]}
+              onPress={streaming ? onStop : onSend}>
+              <Text style={styles.sendText}>{streaming ? "停止" : "发送"}</Text>
             </Pressable>
           </View>
         </View>
@@ -117,3 +67,22 @@ export function Chat({
     </KeyboardAvoidingView>
   );
 }
+
+const styles = StyleSheet.create({
+  root: { flex: 1 },
+  header: { minHeight: 58, paddingHorizontal: 10, flexDirection: "row", alignItems: "center", borderBottomWidth: StyleSheet.hairlineWidth },
+  headerDir: { fontSize: 13, flex: 1 },
+  iconBtn: { width: 42, height: 42, alignItems: "center", justifyContent: "center" },
+  list: { flex: 1 },
+  messages: { flexGrow: 1, paddingHorizontal: 14, paddingVertical: 18, gap: 8 },
+  notice: { paddingHorizontal: 18, paddingVertical: 8, fontSize: 13 },
+  composer: { paddingHorizontal: 14, paddingTop: 8, paddingBottom: 12, gap: 8, borderTopWidth: StyleSheet.hairlineWidth },
+  attachments: { gap: 8 },
+  thumb: { width: 58, height: 58, borderRadius: 4 },
+  remove: { position: "absolute", top: -5, right: -5, width: 19, height: 19, borderRadius: 4, alignItems: "center", justifyContent: "center" },
+  inputBox: { minHeight: 104, borderTopWidth: StyleSheet.hairlineWidth, padding: 8 },
+  input: { minHeight: 58, maxHeight: 130, fontSize: 16, lineHeight: 23, paddingHorizontal: 4, paddingTop: 8 },
+  actions: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  sendBtn: { minHeight: 42, borderRadius: 4, alignItems: "center", justifyContent: "center", paddingHorizontal: 12 },
+  sendText: { color: "#fff", fontWeight: "700" },
+});

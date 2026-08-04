@@ -1,4 +1,3 @@
-import "./global.css";
 import { registerRootComponent } from "expo";
 import { createElement } from 'react';
 import { SafeAreaProvider } from 'react-native-safe-area-context';

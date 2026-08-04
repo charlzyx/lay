@@ -1,31 +1,27 @@
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { Session } from "../domain/types";
-import { Pressable, Text, View } from "react-native";
+import { useColors } from "../theme";
 
-export function SessionRow({
-  session,
-  projectName,
-  onOpen,
-}: {
-  session: Session;
-  projectName?: string;
-  onOpen: (session: Session) => void;
+export function SessionRow({ session, projectName, onOpen }: {
+  session: Session; projectName?: string; onOpen: (s: Session) => void;
 }) {
+  const c = useColors();
   return (
-    <Pressable
-      className="py-3 border-b border-[0.5px] border-border gap-1"
-      onPress={() => onOpen(session)}
-    >
-      <View className="flex-row justify-between gap-2.5">
-        <Text className="text-text text-base font-bold">
-          {projectName || session.directory}
-        </Text>
-        <Text className={session.running ? "text-success" : "text-muted"}>
-          {session.running ? "运行中" : "已停止"}
-        </Text>
+    <Pressable style={[styles.row, { borderBottomColor: c.border }]} onPress={() => onOpen(session)}>
+      <View style={styles.between}>
+        <Text style={[styles.title, { color: c.text }]}>{projectName || session.directory}</Text>
+        <Text style={{ color: session.running ? c.success : c.muted }}>{session.running ? "运行中" : "已停止"}</Text>
       </View>
-      <Text className="text-muted text-sm">
+      <Text style={[styles.meta, { color: c.muted }]}>
         {session.running ? "轻触打开" : "轻触恢复"} · {session.id.slice(0, 8)}
       </Text>
     </Pressable>
   );
 }
+
+const styles = StyleSheet.create({
+  row: { paddingVertical: 13, borderBottomWidth: StyleSheet.hairlineWidth, gap: 4 },
+  between: { flexDirection: "row", justifyContent: "space-between", gap: 10 },
+  title: { fontSize: 16, fontWeight: "700" },
+  meta: { fontSize: 13, lineHeight: 19 },
+});

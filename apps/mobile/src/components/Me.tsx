@@ -1,69 +1,39 @@
 import { LinearGradient } from "expo-linear-gradient";
 import { Laptop, Moon, Sun } from "lucide-react-native";
-import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type { Host, User } from "../domain/types";
+import { useColors } from "../theme";
 import { Empty } from "./Empty";
 import { Setting } from "./Setting";
 
 export function Me({
-  user,
-  hosts,
-  hostId,
-  connected,
-  status,
-  relayUrl,
-  pairingCode,
-  biometric,
-  dark,
-  onHostSelect,
-  onPairingChange,
-  onPair,
-  onConnect,
-  onDisconnect,
-  onRelayChange,
-  onThemeToggle,
-  onBiometricToggle,
-  onLogout,
+  user, hosts, hostId, connected, status, relayUrl, pairingCode, biometric, dark,
+  onHostSelect, onPairingChange, onPair, onConnect, onDisconnect, onRelayChange,
+  onThemeToggle, onBiometricToggle, onLogout,
 }: {
-  user: User;
-  hosts: Host[];
-  hostId: string;
-  connected: boolean;
-  status: string;
-  relayUrl: string;
-  pairingCode: string;
-  biometric: boolean;
-  dark: boolean;
-  onHostSelect: (id: string) => void;
-  onPairingChange: (v: string) => void;
-  onPair: () => void;
-  onConnect: () => void;
-  onDisconnect: () => void;
-  onRelayChange: (v: string) => void;
-  onThemeToggle: () => void;
-  onBiometricToggle: () => void;
-  onLogout: () => void;
+  user: User; hosts: Host[]; hostId: string; connected: boolean; status: string;
+  relayUrl: string; pairingCode: string; biometric: boolean; dark: boolean;
+  onHostSelect: (id: string) => void; onPairingChange: (v: string) => void;
+  onPair: () => void; onConnect: () => void; onDisconnect: () => void;
+  onRelayChange: (v: string) => void; onThemeToggle: () => void;
+  onBiometricToggle: () => void; onLogout: () => void;
 }) {
+  const c = useColors();
   const onlineCount = hosts.filter((h) => h.online).length;
 
   return (
-    <ScrollView contentContainerStyle={{ padding: 20, gap: 12 }}>
-      <LinearGradient
-        colors={["#271c90", "#7146e8", "#a06bf2"]}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={{ padding: 20, borderRadius: 16, gap: 8 }}
-      >
-        <Text className="text-white/80 text-xs font-bold tracking-wider">LAY WORKSPACE</Text>
-        <Text className="text-white text-3xl font-extrabold">{user.username}</Text>
+    <ScrollView contentContainerStyle={styles.page}>
+      <LinearGradient colors={["#271c90", "#7146e8", "#a06bf2"]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.hero}>
+        <Text style={styles.heroEyebrow}>LAY WORKSPACE</Text>
+        <Text style={styles.heroTitle}>{user.username}</Text>
         <Pressable onPress={onLogout} hitSlop={8}>
-          <Text className="text-white text-sm font-bold">退出登录</Text>
+          <Text style={styles.heroAction}>退出登录</Text>
         </Pressable>
       </LinearGradient>
 
-      <View className="flex-row items-center justify-between mt-2.5">
-        <Text className="text-text text-base font-bold">我的设备</Text>
-        <Text className="text-muted text-sm">{onlineCount} 台在线</Text>
+      <View style={styles.sectionHeader}>
+        <Text style={[styles.rowTitle, { color: c.text }]}>我的设备</Text>
+        <Text style={[styles.meta, { color: c.muted }]}>{onlineCount} 台在线</Text>
       </View>
 
       {hosts.length === 0 ? (
@@ -75,121 +45,94 @@ export function Me({
             <Pressable
               key={host.id}
               onPress={() => onHostSelect(host.id)}
-              className={`p-4 rounded-2xl gap-1.5 ${
-                selected ? "border-2 border-accent bg-selected" : "border border-[0.5px] border-border bg-surface"
-              }`}
+              style={[
+                styles.hostCard,
+                { borderColor: selected ? c.accent : c.border, backgroundColor: selected ? c.selected : c.surface, borderWidth: selected ? 2 : StyleSheet.hairlineWidth },
+              ]}
             >
-              <View className="flex-row items-center justify-between">
-                <View className="flex-row items-center gap-2.5">
-                  <View
-                    className={`w-[38px] h-[38px] rounded-xl items-center justify-center ${
-                      selected ? "bg-accent" : "bg-background"
-                    }`}
-                  >
-                    <Laptop color={selected ? "#fff" : "#5630dc"} size={19} />
+              <View style={styles.hostRow}>
+                <View style={styles.inline}>
+                  <View style={[styles.hostIcon, { backgroundColor: selected ? c.accent : c.background }]}>
+                    <Laptop color={selected ? "#fff" : c.accent} size={19} />
                   </View>
                   <View>
-                    <Text className="text-text text-base font-bold">
-                      {host.displayName || host.hostname}
-                    </Text>
-                    <Text className="text-muted text-sm">
-                      {host.os} · {host.arch}
-                    </Text>
+                    <Text style={[styles.rowTitle, { color: c.text }]}>{host.displayName || host.hostname}</Text>
+                    <Text style={[styles.meta, { color: c.muted }]}>{host.os} · {host.arch}</Text>
                   </View>
                 </View>
-                <Text
-                  className={`text-sm font-bold ${host.online ? "text-success" : "text-muted"}`}
-                >
+                <Text style={[styles.statusBadge, { color: host.online ? c.success : c.muted }]}>
                   {host.online ? "在线" : "离线"}
                 </Text>
               </View>
-              {selected && (
-                <Text className="text-accent text-sm font-bold">
-                  已选择 · 轻触下方按钮连接
-                </Text>
-              )}
+              {selected && <Text style={[styles.selectedHint, { color: c.accent }]}>已选择 · 轻触下方按钮连接</Text>}
             </Pressable>
           );
         })
       )}
 
-      <Text className="text-muted text-sm text-center leading-5">
-        轻触上方设备卡片即可选择。切换设备后再连接。
-      </Text>
+      <Text style={[styles.helper, { color: c.muted }]}>轻触上方设备卡片即可选择。切换设备后再连接。</Text>
 
       <Pressable
-        className={`min-h-[58px] rounded-2xl px-4.5 justify-center gap-0.5 ${
-          connected ? "bg-warning-bg" : "bg-accent"
-        }`}
+        style={[styles.connectBtn, { backgroundColor: connected ? c.warningBackground : c.accent }]}
         onPress={connected ? onDisconnect : onConnect}
       >
-        <Text
-          className={`text-base font-extrabold ${connected ? "text-error" : "text-white"}`}
-        >
+        <Text style={[styles.connectTitle, { color: connected ? c.error : "#fff" }]}>
           {connected ? "断开设备" : "连接所选设备"}
         </Text>
-        <Text
-          className={`text-sm ${connected ? "text-error" : "text-white/80"}`}
-        >
-          {status}
-        </Text>
+        <Text style={[styles.connectStatus, { color: connected ? c.error : "rgba(255,255,255,0.78)" }]}>{status}</Text>
       </Pressable>
 
-      <Text className="text-muted text-xs font-bold tracking-wider uppercase mt-3">
-        绑定新设备
-      </Text>
-      <View className="flex-row items-center gap-2">
+      <Text style={[styles.sectionLabel, { color: c.muted }]}>绑定新设备</Text>
+      <View style={styles.inline}>
         <TextInput
-          className="flex-1 min-h-[46px] border border-[0.5px] border-border rounded-lg px-3.5 text-sm text-text bg-white"
-          value={pairingCode}
-          onChangeText={onPairingChange}
-          placeholder="机器码"
-          placeholderTextColor="#aaa4c1"
+          style={[styles.field, styles.flex, { color: c.text, borderColor: c.border }]}
+          value={pairingCode} onChangeText={onPairingChange} placeholder="机器码" placeholderTextColor={c.muted}
         />
-        <Pressable
-          className="min-h-[42px] px-3 bg-accent rounded items-center justify-center"
-          onPress={onPair}
-        >
-          <Text className="text-white font-bold">绑定</Text>
+        <Pressable style={[styles.smallBtn, { backgroundColor: c.accent }]} onPress={onPair}>
+          <Text style={styles.btnText}>绑定</Text>
         </Pressable>
       </View>
 
-      <Text className="text-muted text-xs font-bold tracking-wider uppercase mt-3">
-        偏好
-      </Text>
-      <View className="rounded-2xl bg-surface px-3.5">
-        <Setting
-          title="深色模式"
-          description="默认亮色；需要时再开启。"
-          value={dark}
-          onChange={onThemeToggle}
-          icon={
-            dark ? (
-              <Moon color="#a78bfa" size={19} />
-            ) : (
-              <Sun color="#5630dc" size={19} />
-            )
-          }
+      <Text style={[styles.sectionLabel, { color: c.muted }]}>偏好</Text>
+      <View style={[styles.prefsCard, { backgroundColor: c.surface }]}>
+        <Setting title="深色模式" description="默认亮色；需要时再开启。" value={dark} onChange={onThemeToggle}
+          icon={dark ? <Moon color={c.accent} size={19} /> : <Sun color={c.accent} size={19} />}
         />
-        <Setting
-          title="指纹登录"
-          description="启动 Lay 时使用系统指纹或设备凭据登录。"
-          value={biometric}
-          onChange={onBiometricToggle}
-        />
+        <Setting title="指纹登录" description="启动 Lay 时使用系统指纹或设备凭据登录。" value={biometric} onChange={onBiometricToggle} />
       </View>
 
-      <Text className="text-muted text-xs font-bold tracking-wider uppercase mt-3">
-        Relay
-      </Text>
+      <Text style={[styles.sectionLabel, { color: c.muted }]}>Relay</Text>
       <TextInput
-        className="min-h-[46px] border border-[0.5px] border-border rounded-lg px-3.5 text-sm text-text bg-white"
-        value={relayUrl}
-        onChangeText={onRelayChange}
-        placeholder="Relay 地址"
-        placeholderTextColor="#aaa4c1"
-        autoCapitalize="none"
+        style={[styles.field, { color: c.text, borderColor: c.border }]}
+        value={relayUrl} onChangeText={onRelayChange} placeholder="Relay 地址" placeholderTextColor={c.muted} autoCapitalize="none"
       />
     </ScrollView>
   );
 }
+
+const styles = StyleSheet.create({
+  page: { padding: 20, gap: 12 },
+  hero: { padding: 20, borderRadius: 16, gap: 8 },
+  heroEyebrow: { color: "rgba(255,255,255,0.78)", fontSize: 12, fontWeight: "700", letterSpacing: 0.6 },
+  heroTitle: { color: "#fff", fontSize: 27, fontWeight: "800" },
+  heroAction: { color: "#fff", fontSize: 14, fontWeight: "700" },
+  sectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 10 },
+  hostCard: { borderRadius: 14, padding: 15, gap: 6 },
+  hostRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  inline: { flexDirection: "row", alignItems: "center", gap: 10 },
+  hostIcon: { width: 38, height: 38, borderRadius: 12, alignItems: "center", justifyContent: "center" },
+  rowTitle: { fontSize: 16, fontWeight: "700" },
+  meta: { fontSize: 13, lineHeight: 19 },
+  statusBadge: { fontSize: 13, fontWeight: "700" },
+  selectedHint: { fontSize: 13, fontWeight: "700" },
+  helper: { fontSize: 14, lineHeight: 21, textAlign: "center" },
+  connectBtn: { minHeight: 58, borderRadius: 14, paddingHorizontal: 18, justifyContent: "center", gap: 2 },
+  connectTitle: { fontSize: 16, fontWeight: "800" },
+  connectStatus: { fontSize: 13 },
+  sectionLabel: { fontSize: 12, fontWeight: "700", letterSpacing: 0.4, marginTop: 12, textTransform: "uppercase" },
+  field: { minHeight: 46, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 14, fontSize: 14 },
+  flex: { flex: 1 },
+  smallBtn: { minHeight: 42, borderRadius: 4, alignItems: "center", justifyContent: "center", paddingHorizontal: 12 },
+  btnText: { color: "#fff", fontWeight: "700" },
+  prefsCard: { borderRadius: 14, paddingHorizontal: 14 },
+});

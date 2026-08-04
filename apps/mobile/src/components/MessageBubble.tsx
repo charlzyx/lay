@@ -1,131 +1,105 @@
 import * as Clipboard from "expo-clipboard";
 import { Check, ChevronRight, Copy } from "lucide-react-native";
 import { memo, useCallback, useState } from "react";
-import { Image, Pressable, Text, View } from "react-native";
+import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import type { ChatMessage } from "../domain/types";
+import { useColors } from "../theme";
 import { Markdown } from "./Markdown";
 
 function CopyButton({ text }: { text: string }) {
+  const c = useColors();
   const [copied, setCopied] = useState(false);
-  const copy = useCallback(() => {
-    Clipboard.setStringAsync(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  }, [text]);
-
+  const copy = useCallback(() => { Clipboard.setStringAsync(text); setCopied(true); setTimeout(() => setCopied(false), 1500); }, [text]);
   return (
-    <Pressable onPress={copy} hitSlop={8} className="flex-row items-center gap-1.5" accessibilityLabel="复制回复">
-      {copied ? (
-        <Check className="text-success" size={15} strokeWidth={2} />
-      ) : (
-        <Copy className="text-muted" size={15} strokeWidth={1.8} />
-      )}
-      <Text className={`text-xs font-semibold ${copied ? "text-success" : "text-muted"}`}>
-        {copied ? "已复制" : "复制"}
-      </Text>
+    <Pressable onPress={copy} hitSlop={8} style={styles.copyBtn}>
+      {copied ? <Check color={c.success} size={15} strokeWidth={2} /> : <Copy color={c.muted} size={15} strokeWidth={1.8} />}
+      <Text style={{ color: copied ? c.success : c.muted, fontSize: 12, fontWeight: "600" }}>{copied ? "已复制" : "复制"}</Text>
     </Pressable>
   );
 }
 
 function ToolBubble({ text }: { text: string }) {
+  const c = useColors();
   const [expanded, setExpanded] = useState(false);
   const isShort = text.length <= 80;
-
   return (
-    <Pressable
-      className="px-2.5 py-1.5 mx-0 my-1 rounded-lg bg-code"
-      onPress={() => !isShort && setExpanded((v) => !v)}
-    >
-      <Text
-        className="text-muted text-xs font-mono"
-        numberOfLines={expanded || isShort ? undefined : 1}
-      >
-        {text}
-      </Text>
+    <Pressable style={[styles.toolWrap, { backgroundColor: c.codeBackground }]} onPress={() => !isShort && setExpanded((v) => !v)}>
+      <Text style={[styles.toolText, { color: c.muted }]} numberOfLines={expanded || isShort ? undefined : 1}>{text}</Text>
     </Pressable>
   );
 }
 
 function ReasoningSection({ text }: { text: string }) {
+  const c = useColors();
   const [expanded, setExpanded] = useState(false);
-
   return (
-    <Pressable className="py-1.5 mb-1.5 rounded-lg" onPress={() => setExpanded((v) => !v)}>
-      <View className="flex-row items-center justify-between">
-        <Text className="text-muted text-xs font-semibold">思考过程</Text>
-        <ChevronRight
-          className="text-muted"
-          size={15}
-          strokeWidth={1.8}
-          style={expanded ? { transform: [{ rotate: "90deg" }] } : undefined}
-        />
+    <Pressable style={styles.reasoningWrap} onPress={() => setExpanded((v) => !v)}>
+      <View style={styles.reasoningHeading}>
+        <Text style={[styles.reasoningLabel, { color: c.muted }]}>思考过程</Text>
+        <ChevronRight color={c.muted} size={15} strokeWidth={1.8} style={expanded ? styles.chevronOpen : undefined} />
       </View>
-      {expanded && (
-        <Text className="text-muted text-sm leading-5 mt-1 italic">{text}</Text>
-      )}
+      {expanded && <Text style={[styles.reasoningText, { color: c.muted }]}>{text}</Text>}
     </Pressable>
   );
 }
 
-export const MessageBubble = memo(function MessageBubble({
-  message,
-}: {
-  message: ChatMessage;
-}) {
+export const MessageBubble = memo(function MessageBubble({ message }: { message: ChatMessage }) {
+  const c = useColors();
   const { role, text: body, images, reasoning } = message;
 
   if (role === "tool") return <ToolBubble text={body} />;
-
-  if (role === "system") {
-    return (
-      <View className="items-center py-1.5">
-        <Text className="text-muted text-xs italic">{body}</Text>
-      </View>
-    );
-  }
+  if (role === "system") return (
+    <View style={styles.systemWrap}><Text style={[styles.systemText, { color: c.muted }]}>{body}</Text></View>
+  );
 
   const isUser = role === "user";
-
   return (
-    <View className={`w-full my-1 ${isUser ? "items-end pl-4.5" : "items-stretch"}`}>
-      <View
-        className={`px-3 py-2 w-full rounded-lg ${isUser ? "bg-user" : ""}`}
-      >
-        <Text className="text-muted text-xs font-semibold uppercase mb-1">
-          {isUser ? "你" : "Pi"}
-        </Text>
+    <View style={[styles.bubbleWrap, isUser ? styles.userWrap : styles.assistantWrap]}>
+      <View style={[styles.bubble, isUser ? styles.userBubble : styles.assistantBubble, isUser ? { backgroundColor: c.userBubble } : undefined]}>
+        <Text style={[styles.roleLabel, { color: c.muted }]}>{isUser ? "你" : "Pi"}</Text>
         {!isUser && reasoning ? <ReasoningSection text={reasoning} /> : null}
         {isUser ? (
           <>
             {images?.length ? (
-              <View className="flex-row flex-wrap gap-1.5 mb-2">
-                {images.map((uri) => (
-                  <Image
-                    key={uri}
-                    source={{ uri }}
-                    className="w-[92px] h-[92px] rounded"
-                    accessibilityLabel="已附加图片"
-                  />
-                ))}
+              <View style={styles.images}>
+                {images.map((uri) => <Image key={uri} source={{ uri }} style={styles.image} accessibilityLabel="已附加图片" />)}
               </View>
             ) : null}
-            {body ? (
-              <Text selectable className="text-text text-base leading-6">
-                {body}
-              </Text>
-            ) : null}
+            {body ? <Text selectable style={[styles.bodyText, { color: c.text }]}>{body}</Text> : null}
           </>
         ) : body ? (
           <Markdown value={body} />
         ) : (
-          <Text className="text-muted text-base leading-6">思考中…</Text>
+          <Text style={[styles.bodyText, { color: c.muted }]}>思考中…</Text>
         )}
       </View>
-      {!isUser && body && (
-        <View className="flex-row gap-3 px-1 pt-0.5">
-          <CopyButton text={body} />
-        </View>
-      )}
+      {!isUser && body ? (
+        <View style={styles.actions}><CopyButton text={body} /></View>
+      ) : null}
     </View>
   );
+});
+
+const styles = StyleSheet.create({
+  bubbleWrap: { width: "100%", marginVertical: 4 },
+  userWrap: { alignItems: "flex-end", paddingLeft: 18 },
+  assistantWrap: { alignItems: "stretch" },
+  bubble: { paddingHorizontal: 12, paddingVertical: 9 },
+  userBubble: { width: "100%", borderRadius: 10 },
+  assistantBubble: { width: "100%", borderRadius: 10 },
+  images: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 },
+  image: { width: 92, height: 92, borderRadius: 4 },
+  roleLabel: { fontSize: 11, fontWeight: "600", marginBottom: 4, textTransform: "uppercase" },
+  bodyText: { fontSize: 15, lineHeight: 23 },
+  actions: { flexDirection: "row", gap: 12, paddingHorizontal: 4, paddingTop: 2 },
+  copyBtn: { flexDirection: "row", alignItems: "center", gap: 5 },
+  systemWrap: { alignItems: "center", paddingVertical: 6 },
+  systemText: { fontSize: 12, fontStyle: "italic" },
+  toolWrap: { paddingHorizontal: 10, paddingVertical: 7, marginHorizontal: 0, marginVertical: 3, borderRadius: 8 },
+  toolText: { fontSize: 12, fontFamily: "monospace" },
+  reasoningWrap: { paddingVertical: 7, marginBottom: 7, borderRadius: 8 },
+  reasoningLabel: { fontSize: 12, fontWeight: "600" },
+  reasoningHeading: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  chevronOpen: { transform: [{ rotate: "90deg" }] },
+  reasoningText: { fontSize: 13, lineHeight: 19, marginTop: 4, fontStyle: "italic" },
 });
