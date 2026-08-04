@@ -18,6 +18,7 @@ export type Project = {
   createdAt: string;
   sessionCount: number;
   runningCount: number;
+  hostId?: string;
 };
 
 export type Session = {
@@ -28,6 +29,7 @@ export type Session = {
   running: boolean;
   attached: boolean;
   exitCode?: number;
+  hostId?: string;
 };
 
 export type PromptImage = { uri: string; data: string; mimeType: string };

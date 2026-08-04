@@ -274,7 +274,7 @@ export default function App() {
                     const proj = allProjects.find((p) => p.id === projectId);
                     if (proj) createSession(projectId, proj.hostId);
                   }}
-                  onOpen={(s) => openSession(s, (s as Session & { hostId: string }).hostId)}
+                  onOpen={(s) => s.hostId && openSession(s, s.hostId)}
                 />
               )}
               {nav.page === "sessions" && (
@@ -284,7 +284,7 @@ export default function App() {
                   sessions={allSessions}
                   projectFilter={session.projectFilter}
                   onProjectFilter={(v) => dispatch({ type: "SET_PROJECT_FILTER", id: v })}
-                  onOpen={(s) => openSession(s as Session & { hostId: string }, (s as Session & { hostId: string }).hostId)}
+                  onOpen={(s) => s.hostId && openSession(s, s.hostId)}
                 />
               )}
               {nav.page === "me" && (

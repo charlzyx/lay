@@ -4,19 +4,20 @@ import { Chip } from "./Chip";
 import { Empty } from "./Empty";
 import { SessionRow } from "./SessionRow";
 
-type ExtendedSession = Session & { hostId: string };
-type ExtendedProject = Project & { hostId: string };
-
 export function Sessions({
   hosts, projects, sessions, projectFilter,
   onProjectFilter, onOpen,
 }: {
-  hosts: Host[]; projects: ExtendedProject[]; sessions: ExtendedSession[];
+  hosts: Host[]; projects: Project[]; sessions: Session[];
   projectFilter: string;
-  onProjectFilter: (v: string) => void; onOpen: (s: ExtendedSession) => void;
+  onProjectFilter: (v: string) => void; onOpen: (s: Session) => void;
 }) {
   const shown = sessions.filter((s) => !projectFilter || s.projectId === projectFilter);
-  const hostName = (hostId: string) => hosts.find((h) => h.id === hostId)?.displayName || hosts.find((h) => h.id === hostId)?.hostname || hostId.slice(0, 8);
+  const hostName = (hostId?: string) => {
+    if (!hostId) return "";
+    const h = hosts.find((x) => x.id === hostId);
+    return h?.displayName || h?.hostname || hostId.slice(0, 8);
+  };
 
   return (
     <ScrollView contentContainerStyle={styles.page}>
@@ -29,7 +30,12 @@ export function Sessions({
 
       {shown.length === 0 ? <Empty text="暂无会话，在项目页创建。" /> :
        shown.map((s) => (
-        <SessionRow key={s.id} session={s} projectName={`${projects.find((p) => p.id === s.projectId)?.name || s.directory} · ${hostName(s.hostId)}`} onOpen={(session) => onOpen({ ...session, hostId: s.hostId })} />
+        <SessionRow
+          key={s.id}
+          session={s}
+          projectName={`${projects.find((p) => p.id === s.projectId)?.name || s.directory}${hostName(s.hostId) ? ` · ${hostName(s.hostId)}` : ""}`}
+          onOpen={onOpen}
+        />
       ))}
     </ScrollView>
   );
