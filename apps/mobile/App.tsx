@@ -1,33 +1,21 @@
 import * as ImagePicker from "expo-image-picker";
 import { StatusBar } from "expo-status-bar";
-import {
-  FolderKanban,
-  PanelsTopLeft,
-  UserRound,
-} from "lucide-react-native";
+import { FolderKanban, PanelsTopLeft, UserRound } from "lucide-react-native";
 import { useCallback, useEffect, useReducer, useRef } from "react";
-import {
-  ActivityIndicator,
-  FlatList,
-  Pressable,
-  Text,
-  View,
-  useWindowDimensions,
-} from "react-native";
+import { ActivityIndicator, FlatList, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+
 import { Chat } from "./src/components/Chat";
 import { Header } from "./src/components/Header";
 import { Login } from "./src/components/Login";
 import { Me } from "./src/components/Me";
 import { Projects } from "./src/components/Projects";
 import { Sessions } from "./src/components/Sessions";
+import { dispatchInbound } from "./src/domain/dispatcher";
+import { createMessageId } from "./src/domain/id";
 import type { InboundMessage } from "./src/domain/protocol";
 import type { ChatMessage, Host, Page, PromptImage, Session } from "./src/domain/types";
-import {
-  appReducer,
-  createInitialState,
-  createMessageId,
-} from "./src/hooks/useAppState";
+import { appReducer, createInitialState } from "./src/hooks/useAppState";
 import { useTunnel } from "./src/hooks/useTunnel";
 import { api, relayBases, type User as ApiUser } from "./src/api";
 import {
@@ -52,57 +40,10 @@ const pages: Array<{ page: Page; label: string }> = [
 ];
 
 function pageIcon(page: Page, color: string) {
-  const props = { color, size: 21, strokeWidth: 1.8 };
-  if (page === "projects") return <FolderKanban {...props} />;
-  if (page === "sessions") return <PanelsTopLeft {...props} />;
-  return <UserRound {...props} />;
-}
-
-function parseHistory(value: unknown): ChatMessage[] {
-  if (!Array.isArray(value)) return [];
-  const result: ChatMessage[] = [];
-  for (const [index, raw] of value.entries()) {
-    if (typeof raw !== "object" || raw === null) continue;
-    const msg = raw as Record<string, unknown>;
-    const key = `history-${String(msg.timestamp || "") || index}-${index}`;
-    if (msg.role === "user") {
-      const text = extractText(msg.content);
-      if (text) result.push({ id: key, role: "user", text });
-    }
-    if (msg.role === "assistant" && Array.isArray(msg.content)) {
-      let text = "";
-      let reasoning = "";
-      for (const part of msg.content) {
-        if (typeof part !== "object" || part === null) continue;
-        const p = part as Record<string, unknown>;
-        if (p.type === "text") text += String(p.text || "");
-        if (p.type === "thinking") reasoning += String(p.thinking || "");
-      }
-      if (text || reasoning)
-        result.push({ id: key, role: "assistant", text, reasoning: reasoning || undefined });
-    }
-    if (msg.role === "toolResult" && Array.isArray(msg.content)) {
-      const text = extractText(msg.content);
-      if (text) result.push({ id: key, role: "tool", text });
-    }
-  }
-  return result;
-}
-
-function extractText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .flatMap((part) =>
-      typeof part === "object" && part !== null && typeof (part as Record<string, unknown>).text === "string"
-        ? [(part as Record<string, unknown>).text as string]
-        : [],
-    )
-    .join("");
-}
-
-function readStr(v: unknown): string {
-  return typeof v === "string" ? v : String(v ?? "");
+  const p = { color, size: 21, strokeWidth: 1.8 };
+  if (page === "projects") return <FolderKanban {...p} />;
+  if (page === "sessions") return <PanelsTopLeft {...p} />;
+  return <UserRound {...p} />;
 }
 
 export default function App() {
@@ -111,137 +52,41 @@ export default function App() {
   const { width } = useWindowDimensions();
   const wide = width >= 820;
   const listRef = useRef<FlatList<ChatMessage>>(null);
-  const assistantKeyRef = useRef<string | null>(null);
   const tunnelRef = useRef<ReturnType<typeof useTunnel> | null>(null);
 
-  const handleMessage = useCallback((hostId: string, msg: InboundMessage) => {
-    const active = hostId === hosts.activeId;
-
-    if (msg.type === "bridge.ready") {
-      dispatch({ type: "HOST_CONNECTED", id: hostId });
-      if (active) {
-        dispatch({ type: "CONNECTED" });
-        tunnelRef.current?.send(hostId, { type: "projects.list", id: createMessageId() });
+  const handleMessage = useCallback(
+    (hostId: string, msg: InboundMessage) => {
+      const result = dispatchInbound(msg, hostId, hostId === hosts.activeId);
+      for (const action of result.actions) dispatch(action);
+      for (const cmd of result.tunnelCmds) {
+        if (cmd.type === "send") tunnelRef.current?.send(cmd.hostId, cmd.msg);
       }
-      return;
-    }
-
-    if (!active) return;
-
-    if (msg.type === "bridge.process_exit") {
-      dispatch({ type: "DISCONNECTED" });
-      dispatch({ type: "FAIL", message: `Pi 已退出（code ${readStr(msg.exitCode)}），可在会话页恢复` });
-      return;
-    }
-
-    if (
-      msg.type === "bridge.error" ||
-      (msg.type === "response" && msg.success === false)
-    ) {
-      dispatch({ type: "FAIL", message: `Pi：${readStr((msg as Record<string,unknown>).message || (msg as Record<string,unknown>).error || (msg as Record<string,unknown>).code)}` });
-      return;
-    }
-
-    if (msg.type === "projects.list.result") {
-      dispatch({ type: "PROJECTS_LOADED", projects: msg.projects, hostId });
-      for (const project of msg.projects) {
-        tunnelRef.current?.send(hostId, {
-          type: "sessions.list",
-          id: `sessions-${project.id}`,
-          projectId: project.id,
-        });
-      }
-      return;
-    }
-
-    if (msg.type === "sessions.list.result") {
-      dispatch({ type: "SESSIONS_MERGE", sessions: msg.sessions });
-      return;
-    }
-
-    if (msg.type === "session.created" || msg.type === "session.resumed") {
-      dispatch({ type: "SESSION_CREATED_OR_RESUMED", session: msg.session });
-      tunnelRef.current?.send(hostId, {
-        type: "session.attach",
-        id: createMessageId(),
-        sessionId: msg.session.id,
-      });
-      return;
-    }
-
-    if (msg.type === "session.attached") {
-      dispatch({ type: "SET_DIRECTORY", directory: msg.session.directory });
-      dispatch({ type: "CHAT_CLEAR" });
-      dispatch({ type: "OPEN_CHAT" });
-      tunnelRef.current?.send(hostId, { type: "get_messages", id: "history" });
-      return;
-    }
-
-    if (
-      msg.type === "response" &&
-      msg.command === "get_messages" &&
-      msg.success &&
-      msg.data
-    ) {
-      const messages = parseHistory(msg.data.messages);
-      messages.forEach((m) => dispatch({ type: "CHAT_ADD_MESSAGE", message: m }));
-      return;
-    }
-
-    if (msg.type === "agent_start") {
-      assistantKeyRef.current = null;
-      dispatch({ type: "CHAT_START_STREAMING" });
-      return;
-    }
-
-    if (msg.type === "message_update") {
-      const delta = msg.assistantMessageEvent;
-      if (delta) {
-        const key = assistantKeyRef.current || createMessageId();
-        if (!assistantKeyRef.current) assistantKeyRef.current = key;
-        if (delta.type === "text_delta") {
-          dispatch({ type: "CHAT_APPEND", key, delta: readStr(delta.delta), thinking: false });
-        }
-        if (delta.type === "thinking_delta") {
-          dispatch({ type: "CHAT_APPEND", key, delta: readStr(delta.delta), thinking: true });
-        }
-      }
-      return;
-    }
-
-    if (msg.type === "agent_settled") {
-      assistantKeyRef.current = null;
-      dispatch({ type: "CHAT_STOP_STREAMING" });
-    }
-  }, [hosts.activeId]);
-
-  const handleError = useCallback((hostId: string) => {
-    if (hostId === hosts.activeId) {
-      dispatch({ type: "FAIL", message: "WebSocket 连接错误" });
-    }
-  }, [hosts.activeId]);
-
-  const handleClose = useCallback((hostId: string) => {
-    dispatch({ type: "HOST_DISCONNECTED", id: hostId });
-  }, []);
+    },
+    [hosts.activeId],
+  );
 
   const tunnel = useTunnel({
     onMessage: handleMessage,
-    onError: handleError,
-    onClose: handleClose,
+    onError: (hostId) => {
+      if (hostId === hosts.activeId) dispatch({ type: "FAIL", message: "WebSocket 连接错误" });
+    },
+    onClose: (hostId) => dispatch({ type: "HOST_DISCONNECTED", id: hostId }),
   });
   tunnelRef.current = tunnel;
 
-  const refreshHosts = useCallback(async (token: string) => {
-    try {
-      const result = await api<{ hosts: Host[] }>(relay.url, "/v1/hosts", {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      dispatch({ type: "HOSTS_SET", hosts: result.hosts, setActive: true });
-    } catch {
-      // silently fail
-    }
-  }, [relay.url]);
+  const refreshHosts = useCallback(
+    async (token: string) => {
+      try {
+        const result = await api<{ hosts: Host[] }>(relay.url, "/v1/hosts", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        dispatch({ type: "HOSTS_SET", hosts: result.hosts, setActive: true });
+      } catch {
+        // non-critical: host list refresh can fail silently
+      }
+    },
+    [relay.url],
+  );
 
   const restore = useCallback(async () => {
     try {
@@ -258,15 +103,13 @@ export default function App() {
       const saved = await loadSession(enabled);
       if (!saved) return dispatch({ type: "AUTH_CONFIGURED" });
 
-      const me = await api<{ user: ApiUser }>(endpoint, "/v1/auth/me", {
-        headers: { Authorization: `Bearer ${saved}` },
-      });
-      const result = await api<{ hosts: Host[] }>(endpoint, "/v1/hosts", {
-        headers: { Authorization: `Bearer ${saved}` },
-      });
+      const [me, result] = await Promise.all([
+        api<{ user: ApiUser }>(endpoint, "/v1/auth/me", { headers: { Authorization: `Bearer ${saved}` } }),
+        api<{ hosts: Host[] }>(endpoint, "/v1/hosts", { headers: { Authorization: `Bearer ${saved}` } }),
+      ]);
 
       dispatch({
-        type: "AUTH_RESTORED",
+        type: "AUTH_AUTHENTICATED",
         token: saved,
         user: { id: me.user.id, username: me.user.username, role: me.user.role },
         hosts: result.hosts,
@@ -294,10 +137,11 @@ export default function App() {
       });
       await saveSession(result.token, auth.biometric);
       dispatch({
-        type: "AUTH_LOGIN",
+        type: "AUTH_AUTHENTICATED",
         token: result.token,
         user: { id: result.user.id, username: result.user.username, role: result.user.role },
         hosts: [],
+        navigateToMe: true,
       });
       refreshHosts(result.token);
     } catch (error) {
@@ -305,19 +149,17 @@ export default function App() {
     }
   }, [relay.url, auth.username, auth.password, auth.biometric, refreshHosts]);
 
-  const connect = useCallback((hostId: string) => {
-    const endpoint = relay.url.trim().replace(/\/$/, "");
-    saveEndpoint(endpoint);
-    dispatch({ type: "CLEAR_SESSION_DATA" });
-    dispatch({ type: "HOST_SELECT", id: hostId, connected: false });
-    dispatch({ type: "CONNECTING" });
-    tunnel.connect(hostId, auth.token, endpoint, relayBases(endpoint).ws);
-  }, [relay.url, auth.token, tunnel]);
-
-  const disconnect = useCallback((hostId: string) => {
-    tunnel.disconnect(hostId);
-    dispatch({ type: "HOST_DISCONNECTED", id: hostId });
-  }, [tunnel]);
+  const connect = useCallback(
+    (hostId: string) => {
+      const endpoint = relay.url.trim().replace(/\/$/, "");
+      saveEndpoint(endpoint);
+      dispatch({ type: "CLEAR_SESSION_DATA" });
+      dispatch({ type: "HOST_SELECT", id: hostId, connected: false });
+      dispatch({ type: "CONNECTING" });
+      tunnel.connect(hostId, auth.token, endpoint, relayBases(endpoint).ws);
+    },
+    [relay.url, auth.token, tunnel],
+  );
 
   const sendMessage = useCallback(() => {
     const body = chat.input.trim();
@@ -336,7 +178,7 @@ export default function App() {
     });
     dispatch({ type: "CHAT_SET_INPUT", input: "" });
     dispatch({ type: "CHAT_SET_IMAGES", images: [] });
-  }, [conn.connected, chat.streaming, chat.input, chat.images, hosts.activeId, tunnel]);
+  }, [conn.connected, chat, hosts.activeId, tunnel]);
 
   const pickImages = useCallback(async () => {
     if (!conn.connected || chat.streaming) return;
@@ -388,7 +230,7 @@ export default function App() {
       dispatch({ type: "SET_PAIRING_CODE", code: "" });
       await refreshHosts(auth.token);
     } catch {
-      // silently fail
+      // non-critical
     }
   }, [relay.url, relay.pairingCode, auth.token, refreshHosts]);
 
@@ -407,11 +249,7 @@ export default function App() {
   const createSession = useCallback(
     (projectId: string) => {
       if (!conn.connected) return;
-      tunnel.send(hosts.activeId, {
-        type: "session.create",
-        id: createMessageId(),
-        projectId,
-      });
+      tunnel.send(hosts.activeId, { type: "session.create", id: createMessageId(), projectId });
     },
     [conn.connected, hosts.activeId, tunnel],
   );
@@ -432,15 +270,10 @@ export default function App() {
       if (id === hosts.activeId) return;
       const alive = hosts.connectedIds.includes(id);
       dispatch({ type: "HOST_SELECT", id, connected: alive });
-      if (alive) {
-        tunnel.send(id, { type: "projects.list", id: createMessageId() });
-      }
+      if (alive) tunnel.send(id, { type: "projects.list", id: createMessageId() });
     },
     [hosts.activeId, hosts.connectedIds, tunnel],
   );
-
-  const handleConnect = useCallback(() => connect(hosts.activeId), [connect, hosts.activeId]);
-  const handleDisconnect = useCallback(() => disconnect(hosts.activeId), [disconnect, hosts.activeId]);
 
   if (!auth.configured) {
     return (
@@ -468,19 +301,15 @@ export default function App() {
   }
 
   const subtitle =
-    nav.page === "projects"
-      ? "项目与下级会话"
-      : nav.page === "sessions"
-        ? "最近与全部会话"
-        : "账号、设备与偏好";
+    nav.page === "projects" ? "项目与下级会话"
+    : nav.page === "sessions" ? "最近与全部会话"
+    : "账号、设备与偏好";
 
   const navigation = (
     <View
-      className={
-        wide
-          ? "w-[150px] border-r border-[0.5px] border-border p-3 gap-2"
-          : "min-h-[58px] flex-row border-t border-[0.5px] border-border"
-      }
+      className={wide
+        ? "w-[150px] border-r border-[0.5px] border-border p-3 gap-2"
+        : "min-h-[58px] flex-row border-t border-[0.5px] border-border"}
     >
       {wide && <Text className="text-text text-xl font-extrabold mb-4.5">Lay</Text>}
       {pages.map((item) => (
@@ -490,16 +319,9 @@ export default function App() {
           onPress={() => dispatch({ type: "SET_PAGE", page: item.page })}
           accessibilityLabel={item.label}
         >
-          {pageIcon(
-            item.page,
-            nav.page === item.page ? "#5630dc" : "#736f8a",
-          )}
+          {pageIcon(item.page, nav.page === item.page ? "#5630dc" : "#736f8a")}
           {wide && (
-            <Text
-              className={`text-xs font-semibold ${
-                nav.page === item.page ? "text-accent" : "text-muted"
-              }`}
-            >
+            <Text className={`text-xs font-semibold ${nav.page === item.page ? "text-accent" : "text-muted"}`}>
               {item.label}
             </Text>
           )}
@@ -525,15 +347,10 @@ export default function App() {
           onInputChange={(v) => dispatch({ type: "CHAT_SET_INPUT", input: v })}
           onPickImage={pickImages}
           onRemoveImage={(uri) =>
-            dispatch({
-              type: "CHAT_SET_IMAGES",
-              images: chat.images.filter((img) => img.uri !== uri),
-            })
+            dispatch({ type: "CHAT_SET_IMAGES", images: chat.images.filter((img) => img.uri !== uri) })
           }
           onSend={sendMessage}
-          onStop={() =>
-            tunnel.send(hosts.activeId, { type: "abort", id: createMessageId() })
-          }
+          onStop={() => tunnel.send(hosts.activeId, { type: "abort", id: createMessageId() })}
         />
       </SafeAreaView>
     );
@@ -545,7 +362,10 @@ export default function App() {
       <View className={`flex-1 ${wide ? "flex-row" : "flex-col"}`}>
         {wide && navigation}
         <View className="flex-1">
-          <Header title={nav.page === "projects" ? "项目" : nav.page === "sessions" ? "会话" : "我的"} subtitle={subtitle} />
+          <Header
+            title={nav.page === "projects" ? "项目" : nav.page === "sessions" ? "会话" : "我的"}
+            subtitle={subtitle}
+          />
           {nav.page === "projects" && (
             <Projects
               connected={conn.connected}
@@ -591,8 +411,11 @@ export default function App() {
               onHostSelect={handleHostSelect}
               onPairingChange={(v) => dispatch({ type: "SET_PAIRING_CODE", code: v })}
               onPair={pairDevice}
-              onConnect={handleConnect}
-              onDisconnect={handleDisconnect}
+              onConnect={() => connect(hosts.activeId)}
+              onDisconnect={() => {
+                tunnel.disconnect(hosts.activeId);
+                dispatch({ type: "HOST_DISCONNECTED", id: hosts.activeId });
+              }}
               onRelayChange={(v) => dispatch({ type: "SET_RELAY_URL", url: v })}
               onThemeToggle={() => dispatch({ type: "TOGGLE_THEME" })}
               onBiometricToggle={toggleBiometric}

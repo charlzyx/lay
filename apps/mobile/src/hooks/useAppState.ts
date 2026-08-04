@@ -1,4 +1,5 @@
 import type { ChatMessage, Host, MessageRole, Page, Project, PromptImage, Session, User } from "../domain/types";
+import { createMessageId } from "../domain/id";
 
 export type AppState = {
   auth: {
@@ -44,6 +45,7 @@ export type AppState = {
     input: string;
     images: PromptImage[];
     streaming: boolean;
+    streamKey: string;
   };
   ui: {
     theme: "light" | "dark";
@@ -52,9 +54,8 @@ export type AppState = {
 
 export type AppAction =
   | { type: "AUTH_CONFIGURED" }
-  | { type: "AUTH_RESTORED"; token: string; user: User; hosts: Host[] }
+  | { type: "AUTH_AUTHENTICATED"; token: string; user: User; hosts: Host[]; navigateToMe?: boolean }
   | { type: "AUTH_LOCKED"; locked: boolean }
-  | { type: "AUTH_LOGIN"; token: string; user: User; hosts: Host[] }
   | { type: "AUTH_LOGOUT" }
   | { type: "AUTH_SET_FIELD"; field: "username" | "password"; value: string }
   | { type: "SET_BIOMETRIC"; enabled: boolean }
@@ -83,7 +84,7 @@ export type AppAction =
   | { type: "SET_DEVICE_FILTER"; id: string }
   | { type: "SET_PROJECT_FILTER"; id: string }
   | { type: "CHAT_ADD_MESSAGE"; message: ChatMessage }
-  | { type: "CHAT_APPEND"; key: string; delta: string; thinking: boolean }
+  | { type: "CHAT_APPEND_DELTA"; delta: string; thinking: boolean }
   | { type: "CHAT_SET_INPUT"; input: string }
   | { type: "CHAT_SET_IMAGES"; images: PromptImage[] }
   | { type: "CHAT_START_STREAMING" }
@@ -104,8 +105,17 @@ export function createInitialState(relayUrl: string): AppState {
       expandedProject: "", projectName: "", projectDirectory: "",
       deviceFilter: "", projectFilter: "",
     },
-    chat: { messages: [], input: "", images: [], streaming: false },
+    chat: { messages: [], input: "", images: [], streaming: false, streamKey: "" },
     ui: { theme: "light" },
+  };
+}
+
+function setActiveHost(state: AppState, hosts: Host[]): AppState {
+  const activeId = hosts[0]?.id || "";
+  return {
+    ...state,
+    hosts: { ...state.hosts, list: hosts, activeId },
+    session: { ...state.session, deviceFilter: activeId },
   };
 }
 
@@ -114,39 +124,24 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     case "AUTH_CONFIGURED":
       return { ...state, auth: { ...state.auth, configured: true } };
 
-    case "AUTH_RESTORED":
+    case "AUTH_AUTHENTICATED": {
+      const base = setActiveHost(state, action.hosts);
       return {
-        ...state,
-        auth: { ...state.auth, configured: true, locked: false, token: action.token, user: action.user },
-        hosts: {
-          ...state.hosts,
-          list: action.hosts,
-          activeId: action.hosts[0]?.id || "",
+        ...base,
+        auth: {
+          ...base.auth,
+          configured: true,
+          locked: false,
+          token: action.token,
+          user: action.user,
+          password: "",
         },
-        session: {
-          ...state.session,
-          deviceFilter: action.hosts[0]?.id || "",
-        },
+        nav: action.navigateToMe ? { ...base.nav, page: "me" as Page } : base.nav,
       };
+    }
 
     case "AUTH_LOCKED":
       return { ...state, auth: { ...state.auth, locked: action.locked } };
-
-    case "AUTH_LOGIN":
-      return {
-        ...state,
-        auth: { ...state.auth, token: action.token, user: action.user, password: "", locked: false },
-        hosts: {
-          ...state.hosts,
-          list: action.hosts,
-          activeId: action.hosts[0]?.id || "",
-        },
-        session: {
-          ...state.session,
-          deviceFilter: action.hosts[0]?.id || "",
-        },
-        nav: { ...state.nav, page: "me" },
-      };
 
     case "AUTH_LOGOUT":
       return {
@@ -166,24 +161,23 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     case "SET_PAIRING_CODE":
       return { ...state, relay: { ...state.relay, pairingCode: action.code } };
 
-    case "HOSTS_SET":
-      return {
-        ...state,
-        hosts: {
-          ...state.hosts,
-          list: action.hosts,
-          activeId: action.setActive && action.hosts[0] ? action.hosts[0].id : state.hosts.activeId,
-        },
-        session: action.setActive && action.hosts[0]
-          ? { ...state.session, deviceFilter: action.hosts[0].id }
-          : state.session,
-      };
+    case "HOSTS_SET": {
+      if (action.setActive && action.hosts[0]) {
+        return setActiveHost(state, action.hosts);
+      }
+      return { ...state, hosts: { ...state.hosts, list: action.hosts } };
+    }
 
     case "HOST_SELECT":
       return {
         ...state,
         hosts: { ...state.hosts, activeId: action.id },
-        conn: { ...state.conn, connected: action.connected, notice: "", status: action.connected ? "已连接" : "已选择设备，请连接" },
+        conn: {
+          ...state.conn,
+          connected: action.connected,
+          notice: "",
+          status: action.connected ? "已连接" : "已选择设备，请连接",
+        },
         session: {
           ...state.session,
           loadedHost: action.connected ? action.id : "",
@@ -192,7 +186,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           deviceFilter: action.id,
           projectFilter: "",
         },
-        chat: { ...state.chat, streaming: false },
+        chat: { ...state.chat, streaming: false, streamKey: "" },
       };
 
     case "HOST_CONNECTED":
@@ -204,25 +198,24 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             ? state.hosts.connectedIds
             : [...state.hosts.connectedIds, action.id],
         },
-        conn: state.hosts.activeId === action.id
-          ? { ...state.conn, connected: true, status: "已连接", notice: "" }
-          : state.conn,
+        conn:
+          state.hosts.activeId === action.id
+            ? { ...state.conn, connected: true, status: "已连接", notice: "" }
+            : state.conn,
       };
 
-    case "HOST_DISCONNECTED":
+    case "HOST_DISCONNECTED": {
+      const isActive = state.hosts.activeId === action.id;
       return {
         ...state,
         hosts: {
           ...state.hosts,
           connectedIds: state.hosts.connectedIds.filter((id) => id !== action.id),
         },
-        conn: state.hosts.activeId === action.id
-          ? { ...state.conn, connected: false, status: "已断开" }
-          : state.conn,
-        chat: state.hosts.activeId === action.id
-          ? { ...state.chat, streaming: false }
-          : state.chat,
+        conn: isActive ? { ...state.conn, connected: false, status: "已断开" } : state.conn,
+        chat: isActive ? { ...state.chat, streaming: false, streamKey: "" } : state.chat,
       };
+    }
 
     case "SET_PAGE":
       return { ...state, nav: { ...state.nav, page: action.page, chatOpen: false } };
@@ -234,13 +227,16 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, nav: { ...state.nav, chatOpen: false } };
 
     case "CONNECTING":
-      return { ...state, conn: { ...state.conn, connected: false, status: "连接中", notice: "" } };
+      return { ...state, conn: { connected: false, status: "连接中", notice: "" } };
 
     case "CONNECTED":
-      return { ...state, conn: { ...state.conn, connected: true, status: "已连接", notice: "" } };
+      return { ...state, conn: { connected: true, status: "已连接", notice: "" } };
 
     case "DISCONNECTED":
-      return { ...state, conn: { ...state.conn, connected: false, status: "已断开" }, chat: { ...state.chat, streaming: false } };
+      return {
+        ...state,
+        conn: { ...state.conn, connected: false, status: "已断开" },
+      };
 
     case "SET_STATUS":
       return { ...state, conn: { ...state.conn, status: action.status } };
@@ -262,9 +258,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         ...state,
         session: {
           ...state.session,
-          sessions: [...state.session.sessions.filter(
-            (old) => !action.sessions.some((s) => s.id === old.id)
-          ), ...action.sessions].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+          sessions: mergeSessions(state.session.sessions, action.sessions),
         },
       };
 
@@ -273,10 +267,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         ...state,
         session: {
           ...state.session,
-          sessions: [
-            action.session,
-            ...state.session.sessions.filter((s) => s.id !== action.session.id),
-          ],
+          sessions: [action.session, ...state.session.sessions.filter((s) => s.id !== action.session.id)],
         },
       };
 
@@ -301,19 +292,24 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     case "CHAT_ADD_MESSAGE":
       return { ...state, chat: { ...state.chat, messages: [...state.chat.messages, action.message] } };
 
-    case "CHAT_APPEND": {
-      const existing = state.chat.messages.find((m) => m.id === action.key);
+    case "CHAT_APPEND_DELTA": {
+      const key = state.chat.streamKey || createMessageId();
+      const existing = state.chat.messages.find((m) => m.id === key);
       if (!existing) {
         return {
           ...state,
           chat: {
             ...state.chat,
-            messages: [...state.chat.messages, {
-              id: action.key,
-              role: "assistant" as MessageRole,
-              text: action.thinking ? "" : action.delta,
-              reasoning: action.thinking ? action.delta : undefined,
-            }],
+            streamKey: key,
+            messages: [
+              ...state.chat.messages,
+              {
+                id: key,
+                role: "assistant" as MessageRole,
+                text: action.thinking ? "" : action.delta,
+                reasoning: action.thinking ? action.delta : undefined,
+              },
+            ],
           },
         };
       }
@@ -322,10 +318,11 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         chat: {
           ...state.chat,
           messages: state.chat.messages.map((m) =>
-            m.id !== action.key ? m
+            m.id !== key
+              ? m
               : action.thinking
                 ? { ...m, reasoning: (m.reasoning || "") + action.delta }
-                : { ...m, text: m.text + action.delta }
+                : { ...m, text: m.text + action.delta },
           ),
         },
       };
@@ -338,13 +335,21 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, chat: { ...state.chat, images: action.images } };
 
     case "CHAT_START_STREAMING":
-      return { ...state, chat: { ...state.chat, streaming: true }, conn: { ...state.conn, status: "Pi 正在回复" } };
+      return {
+        ...state,
+        chat: { ...state.chat, streaming: true, streamKey: createMessageId() },
+        conn: { ...state.conn, status: "Pi 正在回复" },
+      };
 
     case "CHAT_STOP_STREAMING":
-      return { ...state, chat: { ...state.chat, streaming: false }, conn: { ...state.conn, status: "已连接" } };
+      return {
+        ...state,
+        chat: { ...state.chat, streaming: false, streamKey: "" },
+        conn: { ...state.conn, status: "已连接" },
+      };
 
     case "CHAT_CLEAR":
-      return { ...state, chat: { ...state.chat, messages: [], input: "", images: [], streaming: false } };
+      return { ...state, chat: { ...state.chat, messages: [], input: "", images: [], streaming: false, streamKey: "" } };
 
     case "TOGGLE_THEME":
       return { ...state, ui: { ...state.ui, theme: state.ui.theme === "light" ? "dark" : "light" } };
@@ -361,10 +366,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
   }
 }
 
-export function createMessageId(): string {
-  try {
-    return require("expo-crypto").randomUUID();
-  } catch {
-    return `req-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  }
+function mergeSessions(existing: Session[], incoming: Session[]): Session[] {
+  return [...existing.filter((old) => !incoming.some((s) => s.id === old.id)), ...incoming].sort(
+    (a, b) => b.createdAt.localeCompare(a.createdAt),
+  );
 }
