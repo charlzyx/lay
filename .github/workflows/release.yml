@@ -104,6 +104,7 @@ jobs:
       - name: Build release APK
         working-directory: apps/mobile/android
         env:
+          NODE_ENV: production
           LAY_ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/lay-release.keystore
           LAY_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.LAY_ANDROID_KEYSTORE_PASSWORD }}
           LAY_ANDROID_KEY_ALIAS: ${{ secrets.LAY_ANDROID_KEY_ALIAS }}
