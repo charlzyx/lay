@@ -109,12 +109,12 @@ jobs:
         run: ./gradlew --no-daemon assembleRelease
       - name: Prepare APK
         run: |
-          mkdir -p ../../dist
-          cp android/app/build/outputs/apk/release/app-release.apk "../../dist/lay-android-${{ github.ref_name }}-release.apk"
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/lay-android-${{ github.ref_name }}-release.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: release-android-apk
-          path: dist/*.apk
+          path: apps/mobile/dist/*.apk
           if-no-files-found: error
 
   publish:
