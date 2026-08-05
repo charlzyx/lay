@@ -2,13 +2,13 @@
   "expo": {
     "name": "Lay",
     "slug": "lay-mobile",
-    "version": "0.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "android": {
       "package": "space.chaogpt.lay",
       "usesCleartextTraffic": true,
+      "permissions": ["REQUEST_INSTALL_PACKAGES"],
       "adaptiveIcon": {
         "backgroundColor": "#111827",
         "foregroundImage": "./assets/android-icon-foreground.png",

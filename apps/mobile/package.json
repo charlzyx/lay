@@ -1,6 +1,6 @@
 {
   "name": "@lay/mobile",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "main": "index.ts",
   "scripts": {
@@ -14,10 +14,13 @@
     "@expo/metro-runtime": "~57.0.8",
     "@react-native-async-storage/async-storage": "2.2.0",
     "expo": "~57.0.10",
+    "expo-application": "~57.0.2",
     "expo-build-properties": "~57.0.8",
     "expo-clipboard": "~57.0.1",
     "expo-crypto": "~57.0.0",
+    "expo-file-system": "~57.0.1",
     "expo-image-picker": "^57.0.7",
+    "expo-intent-launcher": "~57.0.1",
     "expo-linear-gradient": "^57.0.1",
     "expo-local-authentication": "~57.0.2",
     "expo-secure-store": "~57.0.1",

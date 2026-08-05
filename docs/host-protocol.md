@@ -189,6 +189,8 @@ Host 使用会话持久化的模型、思考强度和同一个 Pi `--session-id`
 
 随后可发送 `prompt`、`abort`、`get_state`、`get_messages`、`set_model`、`get_available_models`、`set_thinking_level`、`get_available_thinking_levels`、`get_session_stats` 和 `compact`。Pi RPC 事件与响应不改写，直接经 Relay 转发。`get_session_stats` 成功响应中的 `data.contextUsage` 包含 `tokens`、`contextWindow`、`percent`；`compact` 成功响应包含 `tokensBefore`、`estimatedTokensAfter`。
 
+Pi 进程默认加载其已配置的工具、扩展、技能和项目上下文，并以自动批准模式运行；Relay 账号与 tunnel 鉴权仍是访问前提。
+
 ### 停止和归档
 
 ```json

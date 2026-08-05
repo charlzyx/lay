@@ -5,6 +5,13 @@ import { FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { loadChatCache, saveChatCache } from "./src/chat-cache";
+import {
+  appBuild,
+  appVersion,
+  checkForAppUpdate,
+  installAppUpdate,
+  type AppUpdate,
+} from "./src/app-update";
 import { Chat } from "./src/components/Chat";
 import { Header } from "./src/components/Header";
 import { Login } from "./src/components/Login";
@@ -79,6 +86,8 @@ export default function App() {
   const hostsRef = useRef(hosts.list);
   const draftRef = useRef({ input: chat.input, imageCount: chat.images.length });
   const [sessionAttached, setSessionAttached] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<AppUpdate | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   authRef.current = auth;
   relayRef.current = relay;
   hostsRef.current = hosts.list;
@@ -307,6 +316,26 @@ export default function App() {
     if (!sessionId || chat.messages.length === 0) return;
     saveChatCache(sessionId, chat.messages).catch(() => {});
   }, [chat.messages]);
+
+  const checkAppUpdate = useCallback(async () => {
+    setCheckingUpdate(true);
+    try {
+      setAvailableUpdate(await checkForAppUpdate());
+    } catch {
+      stateApi.notice("暂时无法检查应用更新");
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, []);
+
+  const installUpdate = useCallback(() => {
+    if (!availableUpdate) return;
+    installAppUpdate(availableUpdate).catch(() => stateApi.notice("下载或安装更新失败"));
+  }, [availableUpdate]);
+
+  useEffect(() => {
+    if (auth.user) checkAppUpdate();
+  }, [auth.user, checkAppUpdate]);
 
   const login = useCallback(async () => {
     try {
@@ -836,6 +865,12 @@ export default function App() {
                   pairingCode={relay.pairingCode}
                   biometric={auth.biometric}
                   dark={ui.theme === "dark"}
+                  appVersion={appVersion}
+                  appBuild={appBuild}
+                  availableUpdate={availableUpdate?.version || null}
+                  checkingUpdate={checkingUpdate}
+                  onCheckUpdate={checkAppUpdate}
+                  onInstallUpdate={installUpdate}
                   onPairingChange={stateApi.pairingCode}
                   onRelayChange={stateApi.relayUrl}
                   onThemeToggle={stateApi.toggleTheme}

@@ -62,6 +62,8 @@ jobs:
 
   android-apk:
     runs-on: ubuntu-latest
+    env:
+      LAY_ANDROID_VERSION_CODE: ${{ github.run_number }}
     defaults:
       run:
         working-directory: apps/mobile
@@ -78,7 +80,16 @@ jobs:
       - name: Install JavaScript dependencies
         working-directory: ${{ github.workspace }}
         run: pnpm install --frozen-lockfile
+      - name: Restore Android release signing key
+        env:
+          LAY_ANDROID_KEYSTORE_BASE64: ${{ secrets.LAY_ANDROID_KEYSTORE_BASE64 }}
+        run: echo "$LAY_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/lay-release.keystore"
       - name: Generate Android project
+        env:
+          LAY_ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/lay-release.keystore
+          LAY_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.LAY_ANDROID_KEYSTORE_PASSWORD }}
+          LAY_ANDROID_KEY_ALIAS: ${{ secrets.LAY_ANDROID_KEY_ALIAS }}
+          LAY_ANDROID_KEY_PASSWORD: ${{ secrets.LAY_ANDROID_KEY_PASSWORD }}
         run: pnpm --filter @lay/mobile exec expo prebuild --platform android --no-install
       - uses: actions/setup-java@v5
         with:
@@ -86,13 +97,20 @@ jobs:
           java-version: "17"
           cache: gradle
       - uses: android-actions/setup-android@v3
-      - name: Build APK
+      - name: Verify release version
+        run: test "v$(node -p \"require('./package.json').version\")" = "$GITHUB_REF_NAME"
+      - name: Build release APK
         working-directory: apps/mobile/android
-        run: ./gradlew --no-daemon assembleDebug
+        env:
+          LAY_ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/lay-release.keystore
+          LAY_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.LAY_ANDROID_KEYSTORE_PASSWORD }}
+          LAY_ANDROID_KEY_ALIAS: ${{ secrets.LAY_ANDROID_KEY_ALIAS }}
+          LAY_ANDROID_KEY_PASSWORD: ${{ secrets.LAY_ANDROID_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon assembleRelease
       - name: Prepare APK
         run: |
           mkdir -p ../../dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk "../../dist/lay-android-${{ github.ref_name }}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "../../dist/lay-android-${{ github.ref_name }}-release.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: release-android-apk

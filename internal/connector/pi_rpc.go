@@ -182,14 +182,23 @@ func (r *lfJSONReader) next() ([]byte, error) {
 	}
 }
 
-func minimalPiEnv(getenv func(string) string) []string {
-	env := []string{"PI_SKIP_VERSION_CHECK=1"}
-	for _, key := range []string{"HOME", "PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "PI_CODING_AGENT_DIR", "DEEPSEEK_API_KEY"} {
-		if value := getenv(key); value != "" {
-			env = append(env, key+"="+value)
-		}
+func piRuntimeEnv(environ []string) []string {
+	blocked := map[string]struct{}{
+		"MACHINE_TOKEN": {},
+		"RELAY_URL":     {},
+		"LOG_MESSAGES":  {},
 	}
-	return env
+	env := make([]string, 0, len(environ)+1)
+	for _, entry := range environ {
+		key, _, found := strings.Cut(entry, "=")
+		if found {
+			if _, denied := blocked[key]; denied {
+				continue
+			}
+		}
+		env = append(env, entry)
+	}
+	return append(env, "PI_SKIP_VERSION_CHECK=1")
 }
 
 type piProcess struct {
@@ -203,7 +212,7 @@ type piProcess struct {
 }
 
 func piRPCArgs(model, sessionID, thinkingLevel string) []string {
-	args := []string{"--mode", "rpc", "--no-tools", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-approve"}
+	args := []string{"--mode", "rpc", "--approve"}
 	if model != "" {
 		args = append(args, "--model", model)
 	}
@@ -219,7 +228,7 @@ func piRPCArgs(model, sessionID, thinkingLevel string) []string {
 func startPiProcess(ctx context.Context, executable, cwd, model, sessionID, thinkingLevel string) (*piProcess, error) {
 	cmd := exec.CommandContext(ctx, executable, piRPCArgs(model, sessionID, thinkingLevel)...)
 	cmd.Dir = cwd
-	cmd.Env = minimalPiEnv(os.Getenv)
+	cmd.Env = piRuntimeEnv(os.Environ())
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -256,7 +265,7 @@ func listPiModels(ctx context.Context, executable string) ([]modelOption, error)
 	ctx, cancel := context.WithTimeout(ctx, piModelsTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, executable, "--list-models")
-	cmd.Env = minimalPiEnv(os.Getenv)
+	cmd.Env = piRuntimeEnv(os.Environ())
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, fmt.Errorf("open Pi model output: %w", err)

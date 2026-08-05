@@ -104,11 +104,16 @@ func TestLFJSONReaderLargeInvalidAndOverLimit(t *testing.T) {
 	}
 }
 
-func TestPiRPCArgsAreRestricted(t *testing.T) {
+func TestPiRPCArgsEnableAllToolsAndApproval(t *testing.T) {
 	joined := strings.Join(piRPCArgs("deepseek/deepseek-v4-flash", "session-one", "high"), " ")
-	for _, required := range []string{"--mode rpc", "--no-tools", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-approve", "--model deepseek/deepseek-v4-flash", "--thinking high", "--session-id session-one"} {
+	for _, required := range []string{"--mode rpc", "--approve", "--model deepseek/deepseek-v4-flash", "--thinking high", "--session-id session-one"} {
 		if !strings.Contains(joined, required) {
 			t.Fatalf("missing %q in %q", required, joined)
+		}
+	}
+	for _, forbidden := range []string{"--no-tools", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-approve"} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("unexpected restriction %q in %q", forbidden, joined)
 		}
 	}
 }
@@ -127,14 +132,22 @@ func TestParsePiModelListTable(t *testing.T) {
 	}
 }
 
-func TestMinimalPiEnvDoesNotLeakConnectorSecrets(t *testing.T) {
-	values := map[string]string{
-		"HOME": "/home/test", "PATH": "/bin", "MACHINE_TOKEN": "secret", "RELAY_URL": "ws://relay", "LOG_MESSAGES": "1",
-	}
-	env := minimalPiEnv(func(key string) string { return values[key] })
+func TestPiRuntimeEnvKeepsModelCredentialsButBlocksConnectorSecrets(t *testing.T) {
+	env := piRuntimeEnv([]string{
+		"HOME=/home/test",
+		"ANTHROPIC_API_KEY=provider-secret",
+		"MACHINE_TOKEN=connector-secret",
+		"RELAY_URL=ws://relay",
+		"LOG_MESSAGES=1",
+	})
 	joined := strings.Join(env, "\n")
-	if strings.Contains(joined, "secret") || strings.Contains(joined, "RELAY_URL") || strings.Contains(joined, "LOG_MESSAGES") {
-		t.Fatalf("secret leaked: %s", joined)
+	if !strings.Contains(joined, "ANTHROPIC_API_KEY=provider-secret") {
+		t.Fatalf("provider credential missing: %s", joined)
+	}
+	for _, secret := range []string{"MACHINE_TOKEN=connector-secret", "RELAY_URL=ws://relay", "LOG_MESSAGES=1"} {
+		if strings.Contains(joined, secret) {
+			t.Fatalf("connector secret leaked: %s", joined)
+		}
 	}
 }
 
@@ -188,7 +201,7 @@ func TestPiProcessExitAndClose(t *testing.T) {
 func startTestProcess(ctx context.Context, cwd string) (*piProcess, error) {
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestPiProcessExitAndClose")
 	cmd.Dir = cwd
-	cmd.Env = append(minimalPiEnv(os.Getenv), "LAY_PI_HELPER=1", "LAY_PI_HELPER_MODE="+os.Getenv("LAY_PI_HELPER_MODE"))
+	cmd.Env = append(piRuntimeEnv(os.Environ()), "LAY_PI_HELPER=1", "LAY_PI_HELPER_MODE="+os.Getenv("LAY_PI_HELPER_MODE"))
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

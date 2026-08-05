@@ -8,6 +8,12 @@
 
 Android 可以使用系统生物识别解锁本地保存的账号 Session。生物识别不是服务器凭证。
 
+## Android 版本与更新
+
+Android 的 `versionName` 来自 `apps/mobile/package.json`，tag 必须是相同版本的 `v<version>`。每次 CI 构建以 GitHub Actions run number 生成递增 `versionCode`。常规分支构建与 tag Release 都产出自包含 JS bundle 的 `app-release.apk`，无需 Metro 服务。
+
+App 会后台检查 GitHub 最新稳定 Release；“我的”页显示当前版本和构建号。发现更新后下载对应 `*-release.apk` 并交给 Android 系统安装确认，系统的安装来源授权与覆盖确认不可静默绕过。
+
 ## 绑定 Host
 
 1. 在 macOS 或 Linux 上启动 `lay-connector`。

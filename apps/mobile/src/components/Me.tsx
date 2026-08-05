@@ -14,6 +14,12 @@ export function Me({
   pairingCode,
   biometric,
   dark,
+  appVersion,
+  appBuild,
+  availableUpdate,
+  checkingUpdate,
+  onCheckUpdate,
+  onInstallUpdate,
   onPairingChange,
   onPair,
   onRelayChange,
@@ -25,9 +31,15 @@ export function Me({
   hosts: Host[];
   connectedIds: string[];
   relayUrl: string;
+  dark: boolean;
   pairingCode: string;
   biometric: boolean;
-  dark: boolean;
+  appVersion: string;
+  appBuild: string;
+  availableUpdate: string | null;
+  checkingUpdate: boolean;
+  onCheckUpdate: () => void;
+  onInstallUpdate: () => void;
   onPairingChange: (v: string) => void;
   onPair: () => void;
   onRelayChange: (v: string) => void;
@@ -146,6 +158,25 @@ export function Me({
         placeholderTextColor={c.muted}
         autoCapitalize="none"
       />
+
+      <View style={styles.appFooter}>
+        <Text style={[styles.appVersion, { color: c.muted }]}>
+          Lay v{appVersion} · build {appBuild}
+        </Text>
+        <Pressable
+          onPress={availableUpdate ? onInstallUpdate : onCheckUpdate}
+          disabled={checkingUpdate}
+          accessibilityLabel={availableUpdate ? `下载 Lay ${availableUpdate}` : "检查 Lay 更新"}
+        >
+          <Text style={[styles.updateAction, { color: c.accent }]}>
+            {checkingUpdate
+              ? "检查中…"
+              : availableUpdate
+                ? `更新到 v${availableUpdate}`
+                : "检查更新"}
+          </Text>
+        </Pressable>
+      </View>
     </ScrollView>
   );
 }
@@ -206,4 +237,12 @@ const styles = StyleSheet.create({
   },
   btnText: { color: "#fff", fontWeight: "700" },
   prefsCard: { borderRadius: 14, paddingHorizontal: 14 },
+  appFooter: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 12,
+  },
+  appVersion: { fontSize: 12 },
+  updateAction: { fontSize: 12, fontWeight: "700" },
 });
