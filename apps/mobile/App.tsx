@@ -1,3 +1,4 @@
+import { X } from "lucide-react-native";
 import * as ImagePicker from "expo-image-picker";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -958,14 +959,23 @@ export default function App() {
               style={[
                 styles.toast,
                 {
-                  backgroundColor: colors.surface,
-                  borderColor: colors.border,
-                  bottom: 58 + insets.bottom + 24,
+                  backgroundColor: colors.warningBackground,
+                  bottom: 58 + insets.bottom + 20,
                 },
               ]}
-              pointerEvents="none"
+              pointerEvents="box-none"
             >
               <Text style={[styles.toastText, { color: colors.error }]}>{toast}</Text>
+              <Pressable
+                onPress={() => {
+                  setToast(null);
+                  if (toastTimer.current) clearTimeout(toastTimer.current);
+                }}
+                hitSlop={8}
+                accessibilityLabel="关闭提示"
+              >
+                <X color={colors.error} size={16} />
+              </Pressable>
             </View>
           )}
         </View>
@@ -997,18 +1007,15 @@ const styles = StyleSheet.create({
   navTextSelected: { fontWeight: "800" },
   toast: {
     position: "absolute",
-    alignSelf: "center",
-    maxWidth: "80%",
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 16,
-    paddingVertical: 9,
-    shadowColor: "#000",
-    shadowOpacity: 0.15,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 6,
+    left: 14,
+    right: 14,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
   },
-  toastText: { fontSize: 13, fontWeight: "600" },
+  toastText: { flex: 1, fontSize: 12, lineHeight: 17, fontWeight: "600" },
   pageNotice: { paddingHorizontal: 20, paddingTop: 10, fontSize: 13, lineHeight: 19 },
 });
