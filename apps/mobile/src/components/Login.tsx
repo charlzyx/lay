@@ -20,7 +20,6 @@ export function Login({
   relayUrl,
   username,
   password,
-  notice,
   onRelayChange,
   onUsernameChange,
   onPasswordChange,
@@ -31,7 +30,6 @@ export function Login({
   relayUrl: string;
   username: string;
   password: string;
-  notice: string;
   onRelayChange: (v: string) => void;
   onUsernameChange: (v: string) => void;
   onPasswordChange: (v: string) => void;
@@ -133,8 +131,6 @@ export function Login({
               </>
             )}
 
-            {!!notice && <Text style={styles.error}>{notice}</Text>}
-
             <Text style={styles.label}>Relay</Text>
             <TextInput
               style={styles.field}
@@ -210,5 +206,4 @@ const styles = StyleSheet.create({
   unlockAlt: { alignSelf: "center", paddingVertical: 4, paddingHorizontal: 10 },
   unlockText: { fontSize: 13, fontWeight: "700", color: "#5630dc" },
   helper: { fontSize: 14, color: "#736f8a", textAlign: "center" },
-  error: { fontSize: 14, color: "#b42363", textAlign: "center" },
 });

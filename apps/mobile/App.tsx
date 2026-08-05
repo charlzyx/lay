@@ -476,13 +476,11 @@ export default function App() {
     stateApi.chatImages(next.slice(0, MAX_IMAGES));
   }, [chat.streaming]);
 
-  const [toast, setToast] = useState<string | null>(null);
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = useCallback((message: string) => {
-    setToast(message);
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(null), 2200);
-  }, []);
+  useEffect(() => {
+    if (!conn.notice) return;
+    const timer = setTimeout(() => stateApi.notice(""), 2200);
+    return () => clearTimeout(timer);
+  }, [conn.notice]);
 
   const toggleBiometric = useCallback(async () => {
     const next = !auth.biometric;
@@ -492,9 +490,9 @@ export default function App() {
       stateApi.biometric(next);
     } catch {
       await saveBiometricLogin(auth.biometric);
-      showToast("无法更新指纹登录设置");
+      stateApi.fail("无法更新指纹登录设置");
     }
-  }, [auth.biometric, auth.token, showToast]);
+  }, [auth.biometric, auth.token]);
 
   const logout = useCallback(async () => {
     tunnel.closeAll();
@@ -745,6 +743,20 @@ export default function App() {
 
   // --- render ---
 
+  const noticeToast = conn.notice ? (
+    <View
+      style={[styles.toast, { backgroundColor: colors.warningBackground, top: insets.top + 12 }]}
+      pointerEvents="box-none"
+    >
+      <Text style={[styles.toastText, { color: colors.error }]} numberOfLines={2}>
+        {conn.notice}
+      </Text>
+      <Pressable onPress={() => stateApi.notice("")} hitSlop={8} accessibilityLabel="关闭提示">
+        <X color={colors.error} size={16} />
+      </Pressable>
+    </View>
+  ) : null;
+
   if (!auth.configured) {
     return (
       <ColorContext.Provider value={colors}>
@@ -763,13 +775,13 @@ export default function App() {
           relayUrl={relay.url}
           username={auth.username}
           password={auth.password}
-          notice={conn.notice}
           onRelayChange={stateApi.relayUrl}
           onUsernameChange={stateApi.username}
           onPasswordChange={stateApi.password}
           onLogin={login}
           onUnlock={restore}
         />
+        {noticeToast}
       </ColorContext.Provider>
     );
   }
@@ -823,13 +835,11 @@ export default function App() {
         <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
           <StatusBar style={ui.theme === "dark" ? "light" : "dark"} />
           <Chat
-            onDismissNotice={() => stateApi.notice("")}
             connected={Boolean(activeHostRef.current && tunnel.isConnected(activeHostRef.current))}
             sessionAttached={sessionAttached}
             streaming={chat.streaming}
             streamKey={chat.streamKey}
             directory={directoryRef.current}
-            notice={conn.notice}
             messages={chat.messages}
             input={chat.input}
             images={chat.images}
@@ -866,13 +876,6 @@ export default function App() {
                 !wide && { paddingBottom: 58 + insets.bottom },
               ]}
             >
-              {conn.notice && (
-                <Text
-                  style={[styles.pageNotice, { color: colors.error, paddingTop: insets.top + 10 }]}
-                >
-                  {conn.notice}
-                </Text>
-              )}
               {nav.page === "projects" && (
                 <Projects
                   hosts={hosts.list}
@@ -954,32 +957,9 @@ export default function App() {
             </View>
             {!wide && navigation}
           </View>
-          {toast && (
-            <View
-              style={[
-                styles.toast,
-                {
-                  backgroundColor: colors.warningBackground,
-                  bottom: 58 + insets.bottom + 20,
-                },
-              ]}
-              pointerEvents="box-none"
-            >
-              <Text style={[styles.toastText, { color: colors.error }]}>{toast}</Text>
-              <Pressable
-                onPress={() => {
-                  setToast(null);
-                  if (toastTimer.current) clearTimeout(toastTimer.current);
-                }}
-                hitSlop={8}
-                accessibilityLabel="关闭提示"
-              >
-                <X color={colors.error} size={16} />
-              </Pressable>
-            </View>
-          )}
         </View>
       )}
+      {noticeToast}
     </ColorContext.Provider>
   );
 }
@@ -1017,5 +997,4 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   toastText: { flex: 1, fontSize: 12, lineHeight: 17, fontWeight: "600" },
-  pageNotice: { paddingHorizontal: 20, paddingTop: 10, fontSize: 13, lineHeight: 19 },
 });

@@ -38,12 +38,10 @@ export function Chat({
   streaming,
   streamKey,
   directory,
-  notice,
   messages,
   input,
   images,
   listRef,
-  onDismissNotice,
   onBack,
   onInputChange,
   onPickImage,
@@ -65,12 +63,10 @@ export function Chat({
   streaming: boolean;
   streamKey: string;
   directory: string;
-  notice: string;
   messages: ChatMessage[];
   input: string;
   images: PromptImage[];
   listRef: React.RefObject<FlatList<ChatMessage> | null>;
-  onDismissNotice: () => void;
   onBack: () => void;
   onInputChange: (v: string) => void;
   onPickImage: () => void;
@@ -167,19 +163,6 @@ export function Chat({
         ListEmptyComponent={<Empty text="输入一条消息开始对话。" />}
         onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: !streaming })}
       />
-
-      {notice ? (
-        <Pressable
-          style={[styles.notice, { backgroundColor: c.warningBackground }]}
-          onPress={onDismissNotice}
-          accessibilityLabel="关闭错误提示"
-        >
-          <Text style={[styles.noticeText, { color: c.error }]} numberOfLines={2}>
-            {notice}
-          </Text>
-          <X color={c.error} size={16} />
-        </Pressable>
-      ) : null}
 
       <View style={styles.composer}>
         {settingsOpen && (
@@ -316,17 +299,6 @@ const styles = StyleSheet.create({
   iconBtn: { width: 42, height: 42, alignItems: "center", justifyContent: "center" },
   list: { flex: 1 },
   messages: { flexGrow: 1, paddingHorizontal: 14, paddingVertical: 18, gap: 8 },
-  notice: {
-    marginHorizontal: 14,
-    marginBottom: 4,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  noticeText: { flex: 1, fontSize: 12, lineHeight: 17 },
   composer: { paddingHorizontal: 14, paddingTop: 8, paddingBottom: 12, gap: 9 },
   settingsDrawer: { borderRadius: 18, padding: 14, gap: 9 },
   drawerHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
