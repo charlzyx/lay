@@ -179,7 +179,7 @@ func (c *Connector) localProject(w http.ResponseWriter, req *http.Request) {
 			}
 			localJSON(w, http.StatusOK, map[string]any{"sessions": sessions})
 		case http.MethodPost:
-			session, err := c.piSessions.createSession(projectID)
+			session, err := c.piSessions.createSession(projectID, "", "")
 			if err != nil {
 				localError(w, http.StatusBadRequest, err.Error())
 				return
@@ -243,6 +243,18 @@ func (c *Connector) localSession(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		localJSON(w, http.StatusOK, map[string]any{"session": resumed.info()})
+	case "archive":
+		if err := c.piSessions.archiveSession(parts[0]); err != nil {
+			localError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		localJSON(w, http.StatusOK, map[string]any{"session": session.info()})
+	case "unarchive":
+		if err := c.piSessions.unarchiveSession(parts[0]); err != nil {
+			localError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		localJSON(w, http.StatusOK, map[string]any{"session": session.info()})
 	default:
 		localError(w, http.StatusNotFound, "not found")
 	}

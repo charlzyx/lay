@@ -16,12 +16,14 @@ import (
 )
 
 const (
-	hostStateVersion = 1
-	maxProjects      = 100
-	maxSessions      = 500
+	hostStateVersion            = 2
+	maxProjects                 = 100
+	maxSessions                 = 500
+	managedPiSessionIdleTimeout = 30 * time.Minute
+	maxRelayHistoryResponse     = 192 * 1024
 )
 
-type piProcessStarter func(context.Context, string, string, string, string) (*piProcess, error)
+type piProcessStarter func(context.Context, string, string, string, string, string) (*piProcess, error)
 
 type piSessionManager struct {
 	executable string
@@ -29,10 +31,11 @@ type piSessionManager struct {
 	statePath  string
 	start      piProcessStarter
 
-	mu       sync.Mutex
-	projects map[string]projectInfo
-	sessions map[string]*managedPiSession
-	closed   bool
+	mu          sync.Mutex
+	projects    map[string]projectInfo
+	sessions    map[string]*managedPiSession
+	idleTimeout time.Duration
+	closed      bool
 }
 
 type projectInfo struct {
@@ -49,28 +52,68 @@ type projectSummary struct {
 }
 
 type managedPiSession struct {
-	manager   *piSessionManager
-	id        string
-	projectID string
-	directory string
-	createdAt time.Time
+	manager       *piSessionManager
+	id            string
+	projectID     string
+	directory     string
+	createdAt     time.Time
+	model         string
+	thinkingLevel string
+	archivedAt    time.Time
 
-	mu       sync.Mutex
-	process  *piProcess
-	attached *clientSocket
-	running  bool
-	exitCode int
-	finish   chan struct{}
+	mu                  sync.Mutex
+	process             *piProcess
+	attached            *clientSocket
+	running             bool
+	exitCode            int
+	finish              chan struct{}
+	lastActivity        time.Time
+	idleTimer           *time.Timer
+	acceptedPromptIDs   map[string]struct{}
+	acceptedPromptOrder []string
 }
 
 type piSessionInfo struct {
-	ID        string `json:"id"`
-	ProjectID string `json:"projectId"`
-	Directory string `json:"directory"`
-	CreatedAt string `json:"createdAt"`
-	Running   bool   `json:"running"`
-	Attached  bool   `json:"attached"`
-	ExitCode  int    `json:"exitCode,omitempty"`
+	ID            string `json:"id"`
+	ProjectID     string `json:"projectId"`
+	Directory     string `json:"directory"`
+	CreatedAt     string `json:"createdAt"`
+	Model         string `json:"model,omitempty"`
+	ThinkingLevel string `json:"thinkingLevel,omitempty"`
+	ArchivedAt    string `json:"archivedAt,omitempty"`
+	Running       bool   `json:"running"`
+	Attached      bool   `json:"attached"`
+	ExitCode      int    `json:"exitCode,omitempty"`
+}
+
+func (s *managedPiSession) claimPrompt(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.acceptedPromptIDs == nil {
+		s.acceptedPromptIDs = make(map[string]struct{})
+	}
+	if _, exists := s.acceptedPromptIDs[id]; exists {
+		return false
+	}
+	if len(s.acceptedPromptOrder) >= 256 {
+		delete(s.acceptedPromptIDs, s.acceptedPromptOrder[0])
+		s.acceptedPromptOrder = s.acceptedPromptOrder[1:]
+	}
+	s.acceptedPromptIDs[id] = struct{}{}
+	s.acceptedPromptOrder = append(s.acceptedPromptOrder, id)
+	return true
+}
+
+func (s *managedPiSession) releasePrompt(id string) {
+	s.mu.Lock()
+	delete(s.acceptedPromptIDs, id)
+	for index, acceptedID := range s.acceptedPromptOrder {
+		if acceptedID == id {
+			s.acceptedPromptOrder = append(s.acceptedPromptOrder[:index], s.acceptedPromptOrder[index+1:]...)
+			break
+		}
+	}
+	s.mu.Unlock()
 }
 
 type persistedHostState struct {
@@ -80,20 +123,24 @@ type persistedHostState struct {
 }
 
 type persistedSessionRecord struct {
-	ID        string `json:"id"`
-	ProjectID string `json:"projectId"`
-	CreatedAt string `json:"createdAt"`
-	ExitCode  int    `json:"exitCode,omitempty"`
+	ID            string `json:"id"`
+	ProjectID     string `json:"projectId"`
+	CreatedAt     string `json:"createdAt"`
+	Model         string `json:"model,omitempty"`
+	ThinkingLevel string `json:"thinkingLevel,omitempty"`
+	ArchivedAt    string `json:"archivedAt,omitempty"`
+	ExitCode      int    `json:"exitCode,omitempty"`
 }
 
 func newPiSessionManager(executable, model, statePath string) (*piSessionManager, error) {
 	manager := &piSessionManager{
-		executable: executable,
-		model:      model,
-		statePath:  statePath,
-		start:      startPiProcess,
-		projects:   make(map[string]projectInfo),
-		sessions:   make(map[string]*managedPiSession),
+		executable:  executable,
+		model:       model,
+		statePath:   statePath,
+		start:       startPiProcess,
+		projects:    make(map[string]projectInfo),
+		idleTimeout: managedPiSessionIdleTimeout,
+		sessions:    make(map[string]*managedPiSession),
 	}
 	if err := manager.load(); err != nil {
 		return nil, err
@@ -112,7 +159,7 @@ func (m *piSessionManager) load() error {
 	var state persistedHostState
 	decoder := json.NewDecoder(strings.NewReader(string(data)))
 	decoder.DisallowUnknownFields()
-	if err = decoder.Decode(&state); err != nil || state.Version != hostStateVersion {
+	if err = decoder.Decode(&state); err != nil || (state.Version != 1 && state.Version != hostStateVersion) {
 		return errors.New("invalid Host state file")
 	}
 	for _, project := range state.Projects {
@@ -124,12 +171,19 @@ func (m *piSessionManager) load() error {
 	for _, record := range state.Sessions {
 		project, ok := m.projects[record.ProjectID]
 		createdAt, parseErr := time.Parse(time.RFC3339, record.CreatedAt)
-		if !ok || parseErr != nil || record.ID == "" {
+		if !ok || parseErr != nil || record.ID == "" || (record.ThinkingLevel != "" && !validThinkingLevel(record.ThinkingLevel)) {
 			return errors.New("invalid session in Host state file")
+		}
+		var archivedAt time.Time
+		if record.ArchivedAt != "" {
+			archivedAt, parseErr = time.Parse(time.RFC3339, record.ArchivedAt)
+			if parseErr != nil {
+				return errors.New("invalid session in Host state file")
+			}
 		}
 		m.sessions[record.ID] = &managedPiSession{
 			manager: m, id: record.ID, projectID: record.ProjectID, directory: project.Directory,
-			createdAt: createdAt, exitCode: record.ExitCode,
+			createdAt: createdAt, model: record.Model, thinkingLevel: record.ThinkingLevel, archivedAt: archivedAt, exitCode: record.ExitCode,
 		}
 	}
 	return nil
@@ -148,7 +202,7 @@ func (m *piSessionManager) saveLocked() error {
 	}
 	for _, session := range m.sessions {
 		info := session.info()
-		state.Sessions = append(state.Sessions, persistedSessionRecord{ID: info.ID, ProjectID: info.ProjectID, CreatedAt: info.CreatedAt, ExitCode: info.ExitCode})
+		state.Sessions = append(state.Sessions, persistedSessionRecord{ID: info.ID, ProjectID: info.ProjectID, CreatedAt: info.CreatedAt, Model: info.Model, ThinkingLevel: info.ThinkingLevel, ArchivedAt: info.ArchivedAt, ExitCode: info.ExitCode})
 	}
 	sort.Slice(state.Projects, func(i, j int) bool { return state.Projects[i].CreatedAt < state.Projects[j].CreatedAt })
 	sort.Slice(state.Sessions, func(i, j int) bool { return state.Sessions[i].CreatedAt < state.Sessions[j].CreatedAt })
@@ -269,7 +323,13 @@ func (m *piSessionManager) listSessions(projectID string) ([]piSessionInfo, erro
 	return result, nil
 }
 
-func (m *piSessionManager) createSession(projectID string) (*managedPiSession, error) {
+func (m *piSessionManager) createSession(projectID, model, thinkingLevel string) (*managedPiSession, error) {
+	if model != "" && !validControlValue(model) {
+		return nil, errors.New("model is invalid")
+	}
+	if thinkingLevel != "" && !validThinkingLevel(thinkingLevel) {
+		return nil, errors.New("thinkingLevel is invalid")
+	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -284,13 +344,20 @@ func (m *piSessionManager) createSession(projectID string) (*managedPiSession, e
 		m.mu.Unlock()
 		return nil, errors.New("session limit reached")
 	}
+	if model == "" {
+		model = m.model
+	}
 	id := randomID()
-	process, err := m.start(context.Background(), m.executable, project.Directory, m.model, id)
+	process, err := m.start(context.Background(), m.executable, project.Directory, model, id, thinkingLevel)
 	if err != nil {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("start Pi: %w", err)
 	}
-	session := &managedPiSession{manager: m, id: id, projectID: projectID, directory: project.Directory, createdAt: time.Now(), process: process, running: true, finish: make(chan struct{})}
+	session := &managedPiSession{
+		manager: m, id: id, projectID: projectID, directory: project.Directory, createdAt: time.Now(), model: model, thinkingLevel: thinkingLevel, process: process, running: true,
+		finish: make(chan struct{}), lastActivity: time.Now(),
+	}
+	session.resetIdleTimerLocked(process)
 	m.sessions[id] = session
 	if err = m.saveLocked(); err != nil {
 		delete(m.sessions, id)
@@ -315,12 +382,17 @@ func (m *piSessionManager) resumeSession(id string) (*managedPiSession, error) {
 		return nil, errors.New("session not found")
 	}
 	session.mu.Lock()
+	if !session.archivedAt.IsZero() {
+		session.mu.Unlock()
+		m.mu.Unlock()
+		return nil, errors.New("session is archived")
+	}
 	if session.running {
 		session.mu.Unlock()
 		m.mu.Unlock()
 		return session, nil
 	}
-	process, err := m.start(context.Background(), m.executable, session.directory, m.model, session.id)
+	process, err := m.start(context.Background(), m.executable, session.directory, session.model, session.id, session.thinkingLevel)
 	if err != nil {
 		session.mu.Unlock()
 		m.mu.Unlock()
@@ -330,6 +402,8 @@ func (m *piSessionManager) resumeSession(id string) (*managedPiSession, error) {
 	session.running = true
 	session.exitCode = 0
 	session.finish = make(chan struct{})
+	session.lastActivity = time.Now()
+	session.resetIdleTimerLocked(process)
 	session.mu.Unlock()
 	m.mu.Unlock()
 	go session.readOutput(process)
@@ -342,6 +416,37 @@ func (m *piSessionManager) get(id string) (*managedPiSession, bool) {
 	defer m.mu.Unlock()
 	session, ok := m.sessions[id]
 	return session, ok
+}
+
+func (m *piSessionManager) archiveSession(id string) error {
+	m.mu.Lock()
+	session, ok := m.sessions[id]
+	if !ok {
+		m.mu.Unlock()
+		return errors.New("session not found")
+	}
+	session.mu.Lock()
+	if session.archivedAt.IsZero() {
+		session.archivedAt = time.Now().UTC()
+	}
+	session.mu.Unlock()
+	m.mu.Unlock()
+	session.stop()
+	return m.save()
+}
+
+func (m *piSessionManager) unarchiveSession(id string) error {
+	m.mu.Lock()
+	session, ok := m.sessions[id]
+	if !ok {
+		m.mu.Unlock()
+		return errors.New("session not found")
+	}
+	m.mu.Unlock()
+	session.mu.Lock()
+	session.archivedAt = time.Time{}
+	session.mu.Unlock()
+	return m.save()
 }
 
 func (m *piSessionManager) close() {
@@ -364,7 +469,11 @@ func (m *piSessionManager) close() {
 func (s *managedPiSession) info() piSessionInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return piSessionInfo{ID: s.id, ProjectID: s.projectID, Directory: s.directory, CreatedAt: s.createdAt.UTC().Format(time.RFC3339), Running: s.running, Attached: s.attached != nil, ExitCode: s.exitCode}
+	archivedAt := ""
+	if !s.archivedAt.IsZero() {
+		archivedAt = s.archivedAt.UTC().Format(time.RFC3339)
+	}
+	return piSessionInfo{ID: s.id, ProjectID: s.projectID, Directory: s.directory, CreatedAt: s.createdAt.UTC().Format(time.RFC3339), Model: s.model, ThinkingLevel: s.thinkingLevel, ArchivedAt: archivedAt, Running: s.running, Attached: s.attached != nil, ExitCode: s.exitCode}
 }
 
 func (s *managedPiSession) readOutput(process *piProcess) {
@@ -392,6 +501,10 @@ func (s *managedPiSession) readOutput(process *piProcess) {
 	}
 	s.running = false
 	s.exitCode = exitCode(process.waitErr)
+	if s.idleTimer != nil {
+		s.idleTimer.Stop()
+		s.idleTimer = nil
+	}
 	socket := s.attached
 	s.attached = nil
 	s.mu.Unlock()
@@ -407,8 +520,12 @@ func (s *managedPiSession) publish(process *piProcess, line []byte) {
 		s.mu.Unlock()
 		return
 	}
+	s.lastActivity = time.Now()
+	s.resetIdleTimerLocked(process)
 	socket := s.attached
 	s.mu.Unlock()
+	s.updateFromPiResponse(line)
+	line = boundedHistoryResponse(line)
 	if socket != nil && socket.write(1, line) != nil {
 		s.detach(socket)
 	}
@@ -417,11 +534,16 @@ func (s *managedPiSession) publish(process *piProcess, line []byte) {
 func (s *managedPiSession) attach(socket *clientSocket) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.archivedAt.IsZero() {
+		return errors.New("session is archived")
+	}
 	if !s.running {
 		return errors.New("session is not running")
 	}
 	previous := s.attached
 	s.attached = socket
+	s.lastActivity = time.Now()
+	s.resetIdleTimerLocked(s.process)
 	if previous != nil && previous != socket {
 		previous.close(1000, "session attached elsewhere")
 	}
@@ -440,6 +562,10 @@ func (s *managedPiSession) write(command []byte) error {
 	s.mu.Lock()
 	process := s.process
 	running := s.running
+	if running && process != nil {
+		s.lastActivity = time.Now()
+		s.resetIdleTimerLocked(process)
+	}
 	s.mu.Unlock()
 	if !running || process == nil {
 		return errors.New("session is not running")
@@ -447,11 +573,150 @@ func (s *managedPiSession) write(command []byte) error {
 	return process.writeJSON(command)
 }
 
+func (s *managedPiSession) updateFromPiResponse(line []byte) {
+	var response struct {
+		Type    string `json:"type"`
+		Command string `json:"command"`
+		Success bool   `json:"success"`
+		Data    struct {
+			Model         json.RawMessage `json:"model"`
+			ThinkingLevel string          `json:"thinkingLevel"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(line, &response) != nil || response.Type != "response" || !response.Success || (response.Command != "get_state" && response.Command != "set_model" && response.Command != "set_thinking_level") {
+		return
+	}
+	model, ok := piResponseModel(response.Data.Model)
+	if !ok || response.Data.ThinkingLevel != "" && !validThinkingLevel(response.Data.ThinkingLevel) {
+		return
+	}
+	s.mu.Lock()
+	changed := false
+	if model != "" && model != s.model {
+		s.model = model
+		changed = true
+	}
+	if response.Data.ThinkingLevel != "" && response.Data.ThinkingLevel != s.thinkingLevel {
+		s.thinkingLevel = response.Data.ThinkingLevel
+		changed = true
+	}
+	s.mu.Unlock()
+	if changed {
+		_ = s.manager.save()
+	}
+}
+
+func piResponseModel(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", true
+	}
+	var model string
+	if json.Unmarshal(raw, &model) == nil {
+		return model, validControlValue(model)
+	}
+	var option struct {
+		Provider string `json:"provider"`
+		ID       string `json:"id"`
+		ModelID  string `json:"modelId"`
+	}
+	if json.Unmarshal(raw, &option) != nil || !validControlValue(option.Provider) {
+		return "", false
+	}
+	if option.ID == "" {
+		option.ID = option.ModelID
+	}
+	if !validControlValue(option.ID) {
+		return "", false
+	}
+	return option.Provider + "/" + option.ID, true
+}
+
+func boundedHistoryResponse(line []byte) []byte {
+	if len(line) <= maxRelayHistoryResponse {
+		return line
+	}
+	var envelope struct {
+		ID      json.RawMessage `json:"id"`
+		Type    string          `json:"type"`
+		Command string          `json:"command"`
+		Success bool            `json:"success"`
+		Data    struct {
+			Messages []json.RawMessage `json:"messages"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(line, &envelope) != nil || envelope.Type != "response" || envelope.Command != "get_messages" || !envelope.Success {
+		return line
+	}
+	for index, raw := range envelope.Data.Messages {
+		envelope.Data.Messages[index] = withoutHistoryImageData(raw)
+	}
+	for len(envelope.Data.Messages) > 0 {
+		bounded, err := json.Marshal(envelope)
+		if err != nil {
+			return line
+		}
+		if len(bounded) <= maxRelayHistoryResponse {
+			return bounded
+		}
+		envelope.Data.Messages = envelope.Data.Messages[1:]
+	}
+	bounded, err := json.Marshal(envelope)
+	if err != nil {
+		return line
+	}
+	return bounded
+}
+
+func withoutHistoryImageData(raw json.RawMessage) json.RawMessage {
+	var message map[string]json.RawMessage
+	if json.Unmarshal(raw, &message) != nil {
+		return raw
+	}
+	var parts []json.RawMessage
+	if json.Unmarshal(message["content"], &parts) != nil {
+		return raw
+	}
+	changed := false
+	for index, part := range parts {
+		var content map[string]json.RawMessage
+		if json.Unmarshal(part, &content) != nil || string(content["type"]) != `"image"` {
+			continue
+		}
+		if _, ok := content["data"]; !ok {
+			continue
+		}
+		delete(content, "data")
+		bounded, err := json.Marshal(content)
+		if err != nil {
+			return raw
+		}
+		parts[index] = bounded
+		changed = true
+	}
+	if !changed {
+		return raw
+	}
+	bounded, err := json.Marshal(parts)
+	if err != nil {
+		return raw
+	}
+	message["content"] = bounded
+	bounded, err = json.Marshal(message)
+	if err != nil {
+		return raw
+	}
+	return bounded
+}
+
 func (s *managedPiSession) stop() {
 	s.mu.Lock()
 	process := s.process
 	running := s.running
 	finish := s.finish
+	if s.idleTimer != nil {
+		s.idleTimer.Stop()
+		s.idleTimer = nil
+	}
 	s.mu.Unlock()
 	if running && process != nil {
 		process.close()
@@ -459,6 +724,30 @@ func (s *managedPiSession) stop() {
 			<-finish
 		}
 	}
+}
+
+func (s *managedPiSession) resetIdleTimerLocked(process *piProcess) {
+	if s.idleTimer != nil {
+		s.idleTimer.Stop()
+	}
+	timeout := s.manager.idleTimeout
+	s.idleTimer = time.AfterFunc(timeout, func() { s.stopIfIdle(process) })
+}
+
+func (s *managedPiSession) stopIfIdle(process *piProcess) {
+	s.mu.Lock()
+	if !s.running || s.process != process {
+		s.mu.Unlock()
+		return
+	}
+	remaining := s.manager.idleTimeout - time.Since(s.lastActivity)
+	if remaining > 0 {
+		s.idleTimer = time.AfterFunc(remaining, func() { s.stopIfIdle(process) })
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	process.close()
 }
 
 func validateDirectory(value string) (string, error) {

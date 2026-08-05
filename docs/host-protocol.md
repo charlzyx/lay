@@ -65,7 +65,19 @@ Host 发出：
 
 ## 会话
 
-会话元数据保存在 Host 的 `state.json`；Pi 的消息历史仍由 Pi 自己的 session 文件保存。手机断开只会 detach，不会停止 Pi。
+会话元数据保存在 Host 的 `state.json`；Pi 的消息历史仍由 Pi 自己的 session 文件保存。手机断开只会 detach，不会立即停止 Pi；最后一次 Pi 输入、输出或附着后的 30 分钟，Host 自动停止 Pi 进程，保留会话供后续恢复。会话记录还持久化实际生效的 `model`、`thinkingLevel` 和可选 `archivedAt`；旧版 state 文件可继续加载。
+
+### 可选模型
+
+```json
+{"id":"models","type":"models.list"}
+```
+
+Host 使用 `PI_EXECUTABLE --list-models` 查询可选项：
+
+```json
+{"id":"models","type":"models.list.result","defaultModel":"provider/id","models":[{"provider":"provider","id":"id","contextWindow":200000,"reasoning":true}]}
+```
 
 ### 列表
 
@@ -86,6 +98,8 @@ Host 发出：
     "projectId":"project_...",
     "directory":"/Users/me/github/lay",
     "createdAt":"...",
+    "model":"provider/id",
+    "thinkingLevel":"high",
     "running":true,
     "attached":false
   }]
@@ -130,13 +144,15 @@ Host 发出：
 ### 创建
 
 ```json
-{"id":"5","type":"session.create","projectId":"project_..."}
+{"id":"5","type":"session.create","projectId":"project_...","model":"provider/id","thinkingLevel":"medium"}
 ```
+
+`model` 和 `thinkingLevel` 可省略，后者仅允许 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。Host 用请求选项启动 Pi；Pi 最终实际生效的模型和思考强度以成功的 `get_state` / 控制命令响应为准并持久化。
 
 创建并启动 Pi RPC 进程：
 
 ```json
-{"id":"5","type":"session.created","session":{"id":"...","projectId":"project_...","directory":"...","createdAt":"...","running":true,"attached":false}}
+{"id":"5","type":"session.created","session":{"id":"...","projectId":"project_...","directory":"...","createdAt":"...","model":"provider/id","thinkingLevel":"high","running":true,"attached":false}}
 ```
 
 ### 恢复已停止会话
@@ -145,7 +161,7 @@ Host 发出：
 {"id":"6","type":"session.resume","sessionId":"..."}
 ```
 
-Host 使用同一个 Pi `--session-id` 重启进程，并返回 `session.resumed`。
+Host 使用会话持久化的模型、思考强度和同一个 Pi `--session-id` 重启进程，并返回 `session.resumed`。归档会话不可恢复或附着。
 
 ### 附着与脱离
 
@@ -171,16 +187,32 @@ Host 使用同一个 Pi `--session-id` 重启进程，并返回 `session.resumed
 {"id":"history","type":"get_messages"}
 ```
 
-随后可发送 `prompt`、`abort`、`get_state`、`get_messages`。Pi RPC 事件与响应不改写，直接经 Relay 转发。
+随后可发送 `prompt`、`abort`、`get_state`、`get_messages`、`set_model`、`get_available_models`、`set_thinking_level`、`get_available_thinking_levels`、`get_session_stats` 和 `compact`。Pi RPC 事件与响应不改写，直接经 Relay 转发。`get_session_stats` 成功响应中的 `data.contextUsage` 包含 `tokens`、`contextWindow`、`percent`；`compact` 成功响应包含 `tokensBefore`、`estimatedTokensAfter`。
 
-### 停止
+### 停止和归档
 
 ```json
 {"id":"9","type":"session.stop","sessionId":"..."}
 ```
 
+停止只结束 Pi 进程，保留可恢复的会话：
+
 ```json
 {"id":"9","type":"session.stopped","sessionId":"..."}
+```
+
+归档会先停止该会话的 Pi 进程，再持久化 `archivedAt`，但不删除索引或 Pi 历史：
+
+```json
+{"id":"10","type":"session.archive","sessionId":"..."}
+{"id":"10","type":"session.archived","session":{"id":"...","running":false,"archivedAt":"2026-08-05T00:00:00Z"}}
+```
+
+取消归档只清除标记，不启动 Pi：
+
+```json
+{"id":"11","type":"session.unarchive","sessionId":"..."}
+{"id":"11","type":"session.unarchived","session":{"id":"...","running":false}}
 ```
 
 ## 错误

@@ -6,10 +6,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +23,9 @@ const (
 	piPromptMaxLen      = 128 * 1024
 	piPromptMaxImages   = 2
 	piPromptImageMaxLen = 256 * 1024
+	piControlMaxLen     = 128 * 1024
+	piModelsMaxOutput   = 1 << 20
+	piModelsTimeout     = 10 * time.Second
 )
 
 type bridgeError struct {
@@ -41,10 +47,14 @@ type piImage struct {
 }
 
 type piCommand struct {
-	ID      json.RawMessage `json:"id,omitempty"`
-	Type    string          `json:"type"`
-	Message *string         `json:"message,omitempty"`
-	Images  []piImage       `json:"images,omitempty"`
+	ID                 json.RawMessage `json:"id,omitempty"`
+	Type               string          `json:"type"`
+	Message            *string         `json:"message,omitempty"`
+	Images             []piImage       `json:"images,omitempty"`
+	Provider           string          `json:"provider,omitempty"`
+	ModelID            string          `json:"modelId,omitempty"`
+	Level              string          `json:"level,omitempty"`
+	CustomInstructions string          `json:"customInstructions,omitempty"`
 }
 
 func parsePiCommand(data []byte) ([]byte, error) {
@@ -73,6 +83,9 @@ func parsePiCommand(data []byte) ([]byte, error) {
 		if command.Message == nil || strings.TrimSpace(*command.Message) == "" || len(*command.Message) > piPromptMaxLen {
 			return nil, errors.New("prompt message must be non-empty and within the size limit")
 		}
+		if command.Provider != "" || command.ModelID != "" || command.Level != "" || command.CustomInstructions != "" {
+			return nil, errors.New("unexpected command fields")
+		}
 		if len(command.Images) > piPromptMaxImages {
 			return nil, errors.New("prompt has too many images")
 		}
@@ -84,14 +97,39 @@ func parsePiCommand(data []byte) ([]byte, error) {
 				return nil, errors.New("prompt images must contain base64 data")
 			}
 		}
-	case "abort", "get_state", "get_messages":
-		if command.Message != nil || len(command.Images) > 0 {
+	case "set_model":
+		if command.Message != nil || len(command.Images) > 0 || command.Level != "" || command.CustomInstructions != "" || !validControlValue(command.Provider) || !validControlValue(command.ModelID) {
+			return nil, errors.New("set_model requires bounded provider and modelId")
+		}
+	case "set_thinking_level":
+		if command.Message != nil || len(command.Images) > 0 || command.Provider != "" || command.ModelID != "" || command.CustomInstructions != "" || !validThinkingLevel(command.Level) {
+			return nil, errors.New("set_thinking_level requires a valid level")
+		}
+	case "compact":
+		if command.Message != nil || len(command.Images) > 0 || command.Provider != "" || command.ModelID != "" || command.Level != "" || len(command.CustomInstructions) > piControlMaxLen {
+			return nil, errors.New("compact has invalid fields")
+		}
+	case "abort", "get_state", "get_messages", "get_available_models", "get_available_thinking_levels", "get_session_stats":
+		if command.Message != nil || len(command.Images) > 0 || command.Provider != "" || command.ModelID != "" || command.Level != "" || command.CustomInstructions != "" {
 			return nil, errors.New("unexpected command fields")
 		}
 	default:
 		return nil, errors.New("command is not allowed")
 	}
 	return json.Marshal(command)
+}
+
+func validControlValue(value string) bool {
+	return value != "" && len(value) <= 256 && strings.TrimSpace(value) == value
+}
+
+func validThinkingLevel(value string) bool {
+	switch value {
+	case "off", "minimal", "low", "medium", "high", "xhigh", "max":
+		return true
+	default:
+		return false
+	}
 }
 
 type lfJSONReader struct {
@@ -164,10 +202,13 @@ type piProcess struct {
 	closeOnce sync.Once
 }
 
-func piRPCArgs(model, sessionID string) []string {
+func piRPCArgs(model, sessionID, thinkingLevel string) []string {
 	args := []string{"--mode", "rpc", "--no-tools", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-approve"}
 	if model != "" {
 		args = append(args, "--model", model)
+	}
+	if thinkingLevel != "" {
+		args = append(args, "--thinking", thinkingLevel)
 	}
 	if sessionID != "" {
 		args = append(args, "--session-id", sessionID)
@@ -175,8 +216,8 @@ func piRPCArgs(model, sessionID string) []string {
 	return args
 }
 
-func startPiProcess(ctx context.Context, executable, cwd, model, sessionID string) (*piProcess, error) {
-	cmd := exec.CommandContext(ctx, executable, piRPCArgs(model, sessionID)...)
+func startPiProcess(ctx context.Context, executable, cwd, model, sessionID, thinkingLevel string) (*piProcess, error) {
+	cmd := exec.CommandContext(ctx, executable, piRPCArgs(model, sessionID, thinkingLevel)...)
 	cmd.Dir = cwd
 	cmd.Env = minimalPiEnv(os.Getenv)
 	stdin, err := cmd.StdinPipe()
@@ -197,6 +238,114 @@ func startPiProcess(ctx context.Context, executable, cwd, model, sessionID strin
 		close(process.waitDone)
 	}()
 	return process, nil
+}
+
+type modelOption struct {
+	Provider      string `json:"provider"`
+	ID            string `json:"id"`
+	ContextWindow int    `json:"contextWindow"`
+	Reasoning     bool   `json:"reasoning"`
+}
+
+var modelTokenPattern = regexp.MustCompile(`(?i)([a-z0-9][a-z0-9._-]*)/([a-z0-9][a-z0-9._:-]*)`)
+var contextWindowPattern = regexp.MustCompile(`(?i)(?:context(?:\s+window)?\s*[:=]?\s*|\()([0-9]+(?:\.[0-9]+)?)\s*([km]?)\s*(?:tokens?)?`)
+
+var compactContextTokenPattern = regexp.MustCompile(`(?i)^([0-9]+(?:\.[0-9]+)?)([km])$`)
+
+func listPiModels(ctx context.Context, executable string) ([]modelOption, error) {
+	ctx, cancel := context.WithTimeout(ctx, piModelsTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, executable, "--list-models")
+	cmd.Env = minimalPiEnv(os.Getenv)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("open Pi model output: %w", err)
+	}
+	cmd.Stderr = io.Discard
+	if err = cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start Pi model listing: %w", err)
+	}
+	output, readErr := io.ReadAll(io.LimitReader(stdout, piModelsMaxOutput+1))
+	waitErr := cmd.Wait()
+	if len(output) > piModelsMaxOutput {
+		return nil, errors.New("Pi model listing exceeds size limit")
+	}
+	if readErr != nil {
+		return nil, fmt.Errorf("read Pi model listing: %w", readErr)
+	}
+	if ctx.Err() != nil {
+		return nil, errors.New("Pi model listing timed out")
+	}
+	if waitErr != nil {
+		return nil, fmt.Errorf("Pi model listing failed: %w", waitErr)
+	}
+	models := parsePiModelList(string(output))
+	if len(models) == 0 {
+		return nil, errors.New("Pi model listing contains no models")
+	}
+	return models, nil
+}
+
+func parsePiModelList(output string) []modelOption {
+	models := make(map[string]modelOption)
+	for _, line := range strings.Split(output, "\n") {
+		match := modelTokenPattern.FindStringSubmatch(line)
+		provider, id := "", ""
+		if len(match) != 0 {
+			provider, id = match[1], match[2]
+		} else {
+			fields := strings.Fields(line)
+			if len(fields) >= 3 && fields[0] != "provider" && fields[1] != "model" {
+				provider, id = fields[0], fields[1]
+			}
+		}
+		if !validControlValue(provider) || !validControlValue(id) {
+			continue
+		}
+		model := modelOption{Provider: provider, ID: id, Reasoning: strings.Contains(strings.ToLower(line), "yes") || strings.Contains(strings.ToLower(line), "reasoning")}
+		if context := contextWindowPattern.FindStringSubmatch(line); len(context) == 3 {
+			model.ContextWindow = parseContextWindow(context[1], context[2])
+		} else {
+			fields := strings.Fields(line)
+			if len(fields) >= 3 {
+				model.ContextWindow = parseContextToken(fields[2])
+			}
+		}
+		models[model.Provider+"/"+model.ID] = model
+	}
+	result := make([]modelOption, 0, len(models))
+	for _, model := range models {
+		result = append(result, model)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		return result[i].Provider+"/"+result[i].ID < result[j].Provider+"/"+result[j].ID
+	})
+	return result
+}
+
+func parseContextWindow(value, suffix string) int {
+	var window float64
+	if _, err := fmt.Sscan(value, &window); err != nil {
+		return 0
+	}
+	switch strings.ToLower(suffix) {
+	case "k":
+		window *= 1000
+	case "m":
+		window *= 1000000
+	}
+	if window > float64(^uint(0)>>1) {
+		return 0
+	}
+	return int(window)
+}
+
+func parseContextToken(value string) int {
+	match := compactContextTokenPattern.FindStringSubmatch(value)
+	if len(match) != 3 {
+		return 0
+	}
+	return parseContextWindow(match[1], match[2])
 }
 
 func (p *piProcess) writeJSON(data []byte) error {

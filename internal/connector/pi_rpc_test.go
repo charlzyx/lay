@@ -19,6 +19,12 @@ func TestParsePiCommandAllowlist(t *testing.T) {
 		`{"type":"abort"}`,
 		`{"type":"get_state","id":2}`,
 		`{"type":"get_messages","id":"history"}`,
+		`{"type":"set_model","provider":"anthropic","modelId":"claude-sonnet"}`,
+		`{"type":"get_available_models"}`,
+		`{"type":"set_thinking_level","level":"high"}`,
+		`{"type":"get_available_thinking_levels"}`,
+		`{"type":"get_session_stats"}`,
+		`{"type":"compact","customInstructions":"保留决定"}`,
 	}
 	for _, input := range valid {
 		output, err := parsePiCommand([]byte(input))
@@ -33,6 +39,9 @@ func TestParsePiCommandAllowlist(t *testing.T) {
 		`{"type":"prompt","message":"ok","images":[{"type":"file","data":"x","mimeType":"image/png"}]}`,
 		`{"type":"prompt","message":"ok","images":[{"type":"image","data":"x","mimeType":"image/png"}]}`,
 		`{"type":"abort","message":"x"}`,
+		`{"type":"set_model","provider":"anthropic"}`,
+		`{"type":"set_thinking_level","level":"unsafe"}`,
+		`{"type":"compact","customInstructions":"x","extra":true}`,
 		`{"type":"get_state"}{"type":"abort"}`,
 		`[]`,
 		`not-json`,
@@ -96,11 +105,25 @@ func TestLFJSONReaderLargeInvalidAndOverLimit(t *testing.T) {
 }
 
 func TestPiRPCArgsAreRestricted(t *testing.T) {
-	joined := strings.Join(piRPCArgs("deepseek/deepseek-v4-flash", "session-one"), " ")
-	for _, required := range []string{"--mode rpc", "--no-tools", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-approve", "--model deepseek/deepseek-v4-flash", "--session-id session-one"} {
+	joined := strings.Join(piRPCArgs("deepseek/deepseek-v4-flash", "session-one", "high"), " ")
+	for _, required := range []string{"--mode rpc", "--no-tools", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-approve", "--model deepseek/deepseek-v4-flash", "--thinking high", "--session-id session-one"} {
 		if !strings.Contains(joined, required) {
 			t.Fatalf("missing %q in %q", required, joined)
 		}
+	}
+}
+
+func TestParsePiModelList(t *testing.T) {
+	models := parsePiModelList("anthropic/claude-sonnet reasoning context: 200k\nopenai/gpt-5 (128k tokens)\n")
+	if len(models) != 2 || models[0].Provider != "anthropic" || models[0].ID != "claude-sonnet" || !models[0].Reasoning || models[0].ContextWindow != 200000 || models[1].ContextWindow != 128000 {
+		t.Fatalf("models=%+v", models)
+	}
+}
+
+func TestParsePiModelListTable(t *testing.T) {
+	models := parsePiModelList("provider  model  context  max-out  thinking  images\ncombo  fast  370K  65.5K  yes  yes\nplain  no-think  1.0M  128K  no  no\n")
+	if len(models) != 2 || models[0] != (modelOption{Provider: "combo", ID: "fast", ContextWindow: 370000, Reasoning: true}) || models[1] != (modelOption{Provider: "plain", ID: "no-think", ContextWindow: 1000000, Reasoning: false}) {
+		t.Fatalf("models=%+v", models)
 	}
 }
 

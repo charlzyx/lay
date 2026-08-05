@@ -2,6 +2,7 @@ package connector
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,12 +11,14 @@ import (
 )
 
 type sessionCommand struct {
-	ID        json.RawMessage `json:"id,omitempty"`
-	Type      string          `json:"type"`
-	ProjectID string          `json:"projectId,omitempty"`
-	SessionID string          `json:"sessionId,omitempty"`
-	Name      string          `json:"name,omitempty"`
-	Directory string          `json:"directory,omitempty"`
+	ID            json.RawMessage `json:"id,omitempty"`
+	Type          string          `json:"type"`
+	ProjectID     string          `json:"projectId,omitempty"`
+	SessionID     string          `json:"sessionId,omitempty"`
+	Name          string          `json:"name,omitempty"`
+	Directory     string          `json:"directory,omitempty"`
+	Model         string          `json:"model,omitempty"`
+	ThinkingLevel string          `json:"thinkingLevel,omitempty"`
 }
 
 type bridgeErrorResponse struct {
@@ -68,6 +71,13 @@ func (c *Connector) runManagedPiTunnel(socket *clientSocket) {
 		switch command.Type {
 		case "projects.list":
 			_ = socket.json(map[string]any{"id": id, "type": "projects.list.result", "projects": c.piSessions.listProjects()})
+		case "models.list":
+			models, modelsErr := listPiModels(context.Background(), c.piSessions.executable)
+			if modelsErr != nil {
+				writeBridgeError(socket, id, "UNAVAILABLE", modelsErr.Error())
+				continue
+			}
+			_ = socket.json(map[string]any{"id": id, "type": "models.list.result", "models": models, "defaultModel": c.piSessions.model})
 		case "project.add":
 			project, addErr := c.piSessions.addProject(command.Name, command.Directory)
 			if addErr != nil {
@@ -103,7 +113,7 @@ func (c *Connector) runManagedPiTunnel(socket *clientSocket) {
 			}
 			_ = socket.json(map[string]any{"id": id, "type": "session.imported", "session": session.info()})
 		case "session.create":
-			session, createErr := c.piSessions.createSession(command.ProjectID)
+			session, createErr := c.piSessions.createSession(command.ProjectID, command.Model, command.ThinkingLevel)
 			if createErr != nil {
 				writeBridgeError(socket, id, sessionErrorCode(createErr), createErr.Error())
 				continue
@@ -116,6 +126,24 @@ func (c *Connector) runManagedPiTunnel(socket *clientSocket) {
 				continue
 			}
 			_ = socket.json(map[string]any{"id": id, "type": "session.resumed", "session": session.info()})
+		case "session.archive":
+			if attached != nil && attached.id == command.SessionID {
+				attached.detach(socket)
+				attached = nil
+			}
+			if archiveErr := c.piSessions.archiveSession(command.SessionID); archiveErr != nil {
+				writeBridgeError(socket, id, sessionErrorCode(archiveErr), archiveErr.Error())
+				continue
+			}
+			session, _ := c.piSessions.get(command.SessionID)
+			_ = socket.json(map[string]any{"id": id, "type": "session.archived", "session": session.info()})
+		case "session.unarchive":
+			if unarchiveErr := c.piSessions.unarchiveSession(command.SessionID); unarchiveErr != nil {
+				writeBridgeError(socket, id, sessionErrorCode(unarchiveErr), unarchiveErr.Error())
+				continue
+			}
+			session, _ := c.piSessions.get(command.SessionID)
+			_ = socket.json(map[string]any{"id": id, "type": "session.unarchived", "session": session.info()})
 		case "session.attach":
 			session, ok := c.piSessions.get(command.SessionID)
 			if !ok {
@@ -143,9 +171,13 @@ func (c *Connector) runManagedPiTunnel(socket *clientSocket) {
 				writeBridgeError(socket, id, "SESSION_NOT_FOUND", "session not found")
 				continue
 			}
+			if attached == session {
+				attached.detach(socket)
+				attached = nil
+			}
 			session.stop()
-			_ = socket.json(map[string]any{"id": id, "type": "session.stopped", "sessionId": command.SessionID})
-		case "prompt", "abort", "get_state", "get_messages":
+			_ = socket.json(map[string]any{"id": id, "type": "session.stopped", "sessionId": command.SessionID, "projectId": session.projectID})
+		case "prompt", "abort", "get_state", "get_messages", "set_model", "get_available_models", "set_thinking_level", "get_available_thinking_levels", "get_session_stats", "compact":
 			if attached == nil {
 				writeBridgeError(socket, id, "NO_SESSION", "attach a session first")
 				continue
@@ -155,8 +187,20 @@ func (c *Connector) runManagedPiTunnel(socket *clientSocket) {
 				writeBridgeError(socket, id, "BAD_COMMAND", commandErr.Error())
 				continue
 			}
+			promptID, isPrompt := id.(string)
+			if command.Type == "prompt" && isPrompt && !attached.claimPrompt(promptID) {
+				_ = socket.json(map[string]any{"id": id, "type": "prompt.accepted"})
+				continue
+			}
 			if writeErr := attached.write(parsed); writeErr != nil {
+				if command.Type == "prompt" && isPrompt {
+					attached.releasePrompt(promptID)
+				}
 				writeBridgeError(socket, id, "SESSION_NOT_RUNNING", writeErr.Error())
+				continue
+			}
+			if command.Type == "prompt" {
+				_ = socket.json(map[string]any{"id": id, "type": "prompt.accepted"})
 			}
 		default:
 			writeBridgeError(socket, id, "BAD_COMMAND", "command is not allowed")
@@ -181,36 +225,36 @@ func parseSessionCommand(data []byte) (sessionCommand, error) {
 		return command, errors.New("command id must be a string or number")
 	}
 	switch command.Type {
-	case "projects.list":
-		if command.ProjectID != "" || command.SessionID != "" || command.Name != "" || command.Directory != "" {
+	case "projects.list", "models.list":
+		if command.ProjectID != "" || command.SessionID != "" || command.Name != "" || command.Directory != "" || command.Model != "" || command.ThinkingLevel != "" {
 			return command, errors.New("unexpected command fields")
 		}
 	case "project.add":
-		if command.Directory == "" || command.ProjectID != "" || command.SessionID != "" {
+		if command.Directory == "" || command.ProjectID != "" || command.SessionID != "" || command.Model != "" || command.ThinkingLevel != "" {
 			return command, errors.New("directory is required")
 		}
 	case "project.remove":
-		if command.ProjectID == "" || command.SessionID != "" || command.Name != "" || command.Directory != "" {
+		if command.ProjectID == "" || command.SessionID != "" || command.Name != "" || command.Directory != "" || command.Model != "" || command.ThinkingLevel != "" {
 			return command, errors.New("projectId is required")
 		}
 	case "sessions.list", "sessions.discover":
-		if command.ProjectID == "" || command.SessionID != "" || command.Name != "" || command.Directory != "" {
+		if command.ProjectID == "" || command.SessionID != "" || command.Name != "" || command.Directory != "" || command.Model != "" || command.ThinkingLevel != "" {
 			return command, errors.New("projectId is required")
 		}
 	case "session.create":
-		if command.ProjectID == "" || command.SessionID != "" || command.Name != "" || command.Directory != "" {
-			return command, errors.New("projectId is required")
+		if command.ProjectID == "" || command.SessionID != "" || command.Name != "" || command.Directory != "" || (command.Model != "" && !validControlValue(command.Model)) || (command.ThinkingLevel != "" && !validThinkingLevel(command.ThinkingLevel)) {
+			return command, errors.New("projectId, model, or thinkingLevel is invalid")
 		}
 	case "session.import":
-		if command.ProjectID == "" || command.SessionID == "" || command.Name != "" || command.Directory != "" {
+		if command.ProjectID == "" || command.SessionID == "" || command.Name != "" || command.Directory != "" || command.Model != "" || command.ThinkingLevel != "" {
 			return command, errors.New("projectId and sessionId are required")
 		}
-	case "session.resume", "session.attach", "session.stop":
-		if command.SessionID == "" || command.ProjectID != "" || command.Name != "" || command.Directory != "" {
+	case "session.resume", "session.attach", "session.stop", "session.archive", "session.unarchive":
+		if command.SessionID == "" || command.ProjectID != "" || command.Name != "" || command.Directory != "" || command.Model != "" || command.ThinkingLevel != "" {
 			return command, errors.New("sessionId is required")
 		}
 	case "session.detach":
-		if command.ProjectID != "" || command.SessionID != "" || command.Name != "" || command.Directory != "" {
+		if command.ProjectID != "" || command.SessionID != "" || command.Name != "" || command.Directory != "" || command.Model != "" || command.ThinkingLevel != "" {
 			return command, errors.New("unexpected command fields")
 		}
 	default:
@@ -221,7 +265,7 @@ func parseSessionCommand(data []byte) (sessionCommand, error) {
 
 func isPiCommand(commandType string) bool {
 	switch commandType {
-	case "prompt", "abort", "get_state", "get_messages":
+	case "prompt", "abort", "get_state", "get_messages", "set_model", "get_available_models", "set_thinking_level", "get_available_thinking_levels", "get_session_stats", "compact":
 		return true
 	default:
 		return false

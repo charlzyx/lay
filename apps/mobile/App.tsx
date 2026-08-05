@@ -1,32 +1,46 @@
 import * as ImagePicker from "expo-image-picker";
 import { StatusBar } from "expo-status-bar";
-import { FolderKanban, PanelsTopLeft, UserRound } from "lucide-react-native";
-import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
-import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
+import { loadChatCache, saveChatCache } from "./src/chat-cache";
 import { Chat } from "./src/components/Chat";
 import { Header } from "./src/components/Header";
 import { Login } from "./src/components/Login";
 import { Me } from "./src/components/Me";
+import { LoadingDots } from "./src/components/LoadingDots";
 import { Projects } from "./src/components/Projects";
 import { Sessions } from "./src/components/Sessions";
-import { dispatchInbound } from "./src/domain/dispatcher";
+import { handleInbound } from "./src/domain/dispatcher";
 import { createMessageId } from "./src/domain/id";
 import type { InboundMessage } from "./src/domain/protocol";
-import type { ChatMessage, Host, Page, PromptImage, Project, Session } from "./src/domain/types";
-import { appReducer, createInitialState } from "./src/hooks/useAppState";
+import type {
+  ChatMessage,
+  Host,
+  Page,
+  PromptImage,
+  Project,
+  Session,
+  ThinkingLevel,
+} from "./src/domain/types";
+import { useAppState } from "./src/hooks/useAppState";
 import { useTunnel } from "./src/hooks/useTunnel";
 import { api, relayBases, type User as ApiUser } from "./src/api";
 import { ColorContext, palettes } from "./src/theme";
 import {
-  clearSession, hasSavedSession, loadBiometricLogin, loadEndpoint,
-  loadSession, saveBiometricLogin, saveEndpoint, saveSession,
+  clearSession,
+  loadEndpoint,
+  loadSession,
+  saveBiometricLogin,
+  saveEndpoint,
+  saveSession,
 } from "./src/session";
 
 const DEFAULT_RELAY_URL = process.env.EXPO_PUBLIC_RELAY_URL || "http://relay.example.com:8080";
 const MAX_IMAGES = 2;
 const MAX_IMAGE_DATA = 256 * 1024;
+const DEVICE_QA_TOKEN = process.env.EXPO_PUBLIC_LAY_DEVICE_QA_TOKEN || "";
 
 const pages: Array<{ page: Page; label: string }> = [
   { page: "projects", label: "项目" },
@@ -34,144 +48,590 @@ const pages: Array<{ page: Page; label: string }> = [
   { page: "me", label: "我的" },
 ];
 
-function pageIcon(page: Page, color: string) {
-  const p = { color, size: 21, strokeWidth: 1.8 };
-  if (page === "projects") return <FolderKanban {...p} />;
-  if (page === "sessions") return <PanelsTopLeft {...p} />;
-  return <UserRound {...p} />;
-}
-
 export default function App() {
-  const [state, dispatch] = useReducer(appReducer, DEFAULT_RELAY_URL, createInitialState);
+  const { state, api: stateApi } = useAppState(DEFAULT_RELAY_URL);
   const { auth, relay, hosts, nav, conn, session, chat, ui } = state;
   const { width } = useWindowDimensions();
   const wide = width >= 820;
   const listRef = useRef<FlatList<ChatMessage>>(null);
   const tunnelRef = useRef<ReturnType<typeof useTunnel> | null>(null);
   const activeHostRef = useRef("");
-  const directoryRef = useRef('');
+  const directoryRef = useRef("");
+  const pendingSessionRef = useRef<{ session: Session; hostId: string } | null>(null);
+  const pendingCreateRef = useRef<{
+    projectId: string;
+    hostId: string;
+    model: string;
+    thinkingLevel: ThinkingLevel;
+  } | null>(null);
+  const pendingPromptRef = useRef<{
+    hostId: string;
+    id: string;
+    message: string;
+    images: PromptImage[];
+  } | null>(null);
+  const syncedProjectKeyRef = useRef(new Map<string, string>());
+  const activeSessionRef = useRef<Session | null>(null);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const disconnectNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const authRef = useRef(auth);
+  const relayRef = useRef(relay);
+  const hostsRef = useRef(hosts.list);
+  const draftRef = useRef({ input: chat.input, imageCount: chat.images.length });
+  const [sessionAttached, setSessionAttached] = useState(false);
+  authRef.current = auth;
+  relayRef.current = relay;
+  hostsRef.current = hosts.list;
+  draftRef.current = { input: chat.input, imageCount: chat.images.length };
 
   const handleMessage = useCallback((hostId: string, msg: InboundMessage) => {
-    const result = dispatchInbound(msg, hostId);
-    for (const action of result.actions) dispatch(action);
-    for (const cmd of result.tunnelCmds) {
-      if (cmd.type === "send") tunnelRef.current?.send(cmd.hostId, cmd.msg);
+    if (msg.type !== "tunnel.ready") {
+      const result = handleInbound(msg, hostId);
+      stateApi.applyInbound(result.updates);
+      for (const cmd of result.tunnelCmds) {
+        if (cmd.type === "send") tunnelRef.current?.send(cmd.hostId, cmd.msg);
+      }
     }
+    if (msg.type === "tunnel.ready") {
+      clearTimeout(disconnectNoticeTimerRef.current);
+      stateApi.connected(hostId);
+      stateApi.notice("");
+      syncedProjectKeyRef.current.delete(hostId);
+      tunnelRef.current?.send(hostId, { type: "projects.list", id: createMessageId() });
+      tunnelRef.current?.send(hostId, { type: "models.list", id: createMessageId() });
+    }
+    if (
+      msg.type === "session.created" ||
+      msg.type === "session.resumed" ||
+      msg.type === "session.attached"
+    ) {
+      const switchingSession = activeSessionRef.current?.id !== msg.session.id;
+      activeSessionRef.current = msg.session;
+      activeHostRef.current = hostId;
+      directoryRef.current = msg.session.directory;
+      if (switchingSession) {
+        stateApi.clearChat();
+        loadChatCache(msg.session.id).then((messages) => {
+          if (activeSessionRef.current?.id === msg.session.id) stateApi.chatMessages(messages);
+        });
+      }
+    }
+    if (msg.type === "session.attached") {
+      setSessionAttached(true);
+      const pendingPrompt = pendingPromptRef.current;
+      if (
+        pendingPrompt?.hostId === hostId &&
+        tunnelRef.current?.send(hostId, {
+          type: "prompt",
+          id: pendingPrompt.id,
+          message: pendingPrompt.message,
+          images: pendingPrompt.images.map(({ data, mimeType }) => ({
+            type: "image",
+            data,
+            mimeType,
+          })),
+        })
+      ) {
+        stateApi.notice("消息正在送达 Pi…");
+      }
+    }
+    if (msg.type === "prompt.accepted") {
+      if (pendingPromptRef.current?.id === msg.id) pendingPromptRef.current = null;
+      stateApi.notice("");
+    }
+    const pendingSession = pendingSessionRef.current;
+    const sessionToRestore =
+      pendingSession?.hostId === hostId ? pendingSession.session : activeSessionRef.current;
+    if (msg.type === "bridge.ready" && sessionToRestore && activeHostRef.current === hostId) {
+      const restoring = pendingSession?.hostId === hostId;
+      const attached = tunnelRef.current?.send(hostId, {
+        type: restoring || !sessionToRestore.running ? "session.resume" : "session.attach",
+        id: createMessageId(),
+        sessionId: sessionToRestore.id,
+      });
+      if (attached) {
+        activeHostRef.current = hostId;
+        directoryRef.current = sessionToRestore.directory;
+        pendingSessionRef.current = null;
+      } else {
+        stateApi.fail("设备已连接，但会话恢复失败，请重试");
+      }
+    }
+    if (msg.type === "projects.list.result") {
+      const projectKey = msg.projects
+        .map((project) => project.id)
+        .sort()
+        .join(",");
+      if (syncedProjectKeyRef.current.get(hostId) !== projectKey) {
+        syncedProjectKeyRef.current.set(hostId, projectKey);
+        for (const project of msg.projects) {
+          tunnelRef.current?.send(hostId, {
+            type: "sessions.list",
+            id: createMessageId(),
+            projectId: project.id,
+          });
+        }
+      }
+    }
+    const pendingCreate = pendingCreateRef.current;
+    if (msg.type === "bridge.ready" && pendingCreate?.hostId === hostId) {
+      if (
+        tunnelRef.current?.send(hostId, {
+          type: "session.create",
+          id: createMessageId(),
+          projectId: pendingCreate.projectId,
+          model: pendingCreate.model,
+          thinkingLevel: pendingCreate.thinkingLevel,
+        })
+      ) {
+        activeHostRef.current = hostId;
+        pendingCreateRef.current = null;
+      } else {
+        stateApi.fail("设备已连接，但新建会话失败，请重试");
+      }
+    }
+  }, []);
+
+  const handleTunnelClose = useCallback((hostId: string, event: CloseEvent) => {
+    setSessionAttached(false);
+    const active = activeSessionRef.current;
+    if (activeHostRef.current !== hostId || !active) {
+      stateApi.disconnected(hostId);
+      return;
+    }
+
+    pendingSessionRef.current = { session: active, hostId };
+    const host = hostsRef.current.find((item) => item.id === hostId);
+    if (!host?.online || !authRef.current.token) {
+      stateApi.disconnected(hostId);
+      stateApi.notice("设备已离线，恢复在线后将自动重连当前会话");
+      return;
+    }
+    clearTimeout(reconnectTimerRef.current);
+    clearTimeout(disconnectNoticeTimerRef.current);
+    if (
+      !pendingPromptRef.current &&
+      (draftRef.current.input.trim() || draftRef.current.imageCount > 0)
+    )
+      return;
+    reconnectTimerRef.current = setTimeout(() => {
+      const endpoint = relayRef.current.url;
+      tunnelRef.current?.reconnect(
+        hostId,
+        authRef.current.token,
+        endpoint,
+        relayBases(endpoint).ws,
+      );
+    }, 500);
+    disconnectNoticeTimerRef.current = setTimeout(() => {
+      if (tunnelRef.current?.isConnected(hostId)) return;
+      stateApi.disconnected(hostId);
+      const detail = event.reason || `连接关闭（${event.code}）`;
+      stateApi.notice(`设备隧道断开：${detail}，仍在重连当前会话…`);
+    }, 3000);
   }, []);
 
   const tunnel = useTunnel({
     onMessage: handleMessage,
     onError: () => {},
-    onClose: (hostId) => dispatch({ type: "HOST_DISCONNECTED", id: hostId }),
+    onClose: handleTunnelClose,
   });
   tunnelRef.current = tunnel;
 
-  const connectAllHosts = useCallback((hostList: Host[], token: string, endpoint: string) => {
-    const wsBase = relayBases(endpoint.trim().replace(/\/$/, "")).ws;
-    for (const host of hostList) {
-      if (host.online) tunnel.connect(host.id, token, endpoint, wsBase);
-    }
-  }, [tunnel]);
+  const connectAllHosts = useCallback(
+    (hostList: Host[], token: string, endpoint: string) => {
+      const wsBase = relayBases(endpoint.trim().replace(/\/$/, "")).ws;
+      for (const host of hostList) {
+        if (host.online) tunnel.connect(host.id, token, endpoint, wsBase);
+      }
+    },
+    [tunnel],
+  );
 
-  const refreshHosts = useCallback(async (token: string) => {
-    try {
-      const result = await api<{ hosts: Host[] }>(relay.url, "/v1/hosts", { headers: { Authorization: `Bearer ${token}` } });
-      dispatch({ type: "HOSTS_SET", hosts: result.hosts });
-      connectAllHosts(result.hosts, token, relay.url);
-    } catch { /* non-critical */ }
-  }, [relay.url, connectAllHosts]);
+  const refreshHosts = useCallback(
+    async (token: string) => {
+      try {
+        const result = await api<{ hosts: Host[] }>(relay.url, "/v1/hosts", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        stateApi.hosts(result.hosts);
+        connectAllHosts(result.hosts, token, relay.url);
+      } catch {
+        /* non-critical */
+      }
+    },
+    [relay.url, connectAllHosts],
+  );
 
   const restore = useCallback(async () => {
     try {
-      const [savedUrl, known, enabled] = await Promise.all([loadEndpoint(), hasSavedSession(), loadBiometricLogin()]);
+      const savedUrl = await loadEndpoint();
       const endpoint = savedUrl || DEFAULT_RELAY_URL;
-      dispatch({ type: "SET_RELAY_URL", url: endpoint });
-      dispatch({ type: "SET_BIOMETRIC", enabled });
-      dispatch({ type: "AUTH_LOCKED", locked: known && enabled });
-      const saved = await loadSession(enabled);
-      if (!saved) return dispatch({ type: "AUTH_CONFIGURED" });
+      stateApi.relayUrl(endpoint);
+      stateApi.biometric(false);
+      stateApi.locked(false);
+      const saved = DEVICE_QA_TOKEN || (await loadSession(false));
+      if (!saved) {
+        stateApi.configured();
+        return;
+      }
       const [me, result] = await Promise.all([
-        api<{ user: ApiUser }>(endpoint, "/v1/auth/me", { headers: { Authorization: `Bearer ${saved}` } }),
-        api<{ hosts: Host[] }>(endpoint, "/v1/hosts", { headers: { Authorization: `Bearer ${saved}` } }),
+        api<{ user: ApiUser }>(endpoint, "/v1/auth/me", {
+          headers: { Authorization: `Bearer ${saved}` },
+        }),
+        api<{ hosts: Host[] }>(endpoint, "/v1/hosts", {
+          headers: { Authorization: `Bearer ${saved}` },
+        }),
       ]);
-      dispatch({ type: "AUTH_AUTHENTICATED", token: saved, user: { id: me.user.id, username: me.user.username, role: me.user.role }, hosts: result.hosts });
+      stateApi.authenticated(
+        saved,
+        { id: me.user.id, username: me.user.username, role: me.user.role },
+        result.hosts,
+      );
       connectAllHosts(result.hosts, saved, endpoint);
     } catch (error) {
-      if (error instanceof Error && error.message === "valid session required") { await clearSession(); dispatch({ type: "AUTH_LOCKED", locked: false }); }
-      dispatch({ type: "AUTH_CONFIGURED" });
+      if (error instanceof Error && error.message === "valid session required") {
+        await clearSession();
+        stateApi.locked(false);
+      }
+      stateApi.configured();
     }
   }, [connectAllHosts]);
 
-  useEffect(() => { restore(); return () => tunnel.closeAll(); }, []);
+  useEffect(() => {
+    restore();
+    return () => tunnel.closeAll();
+  }, []);
+  useEffect(() => {
+    const sessionId = activeSessionRef.current?.id;
+    if (!sessionId || chat.messages.length === 0) return;
+    saveChatCache(sessionId, chat.messages).catch(() => {});
+  }, [chat.messages]);
 
   const login = useCallback(async () => {
     try {
       await saveEndpoint(relay.url);
       const result = await api<{ token: string; user: ApiUser }>(relay.url, "/v1/auth/login", {
-        method: "POST", body: JSON.stringify({ username: auth.username, password: auth.password }),
+        method: "POST",
+        body: JSON.stringify({ username: auth.username, password: auth.password }),
       });
       await saveSession(result.token, auth.biometric);
-      dispatch({ type: "AUTH_AUTHENTICATED", token: result.token, user: { id: result.user.id, username: result.user.username, role: result.user.role }, hosts: [] });
+      stateApi.authenticated(
+        result.token,
+        { id: result.user.id, username: result.user.username, role: result.user.role },
+        [],
+      );
       refreshHosts(result.token);
     } catch (error) {
-      dispatch({ type: "FAIL", message: error instanceof Error ? error.message : "登录失败" });
+      stateApi.fail(error instanceof Error ? error.message : "登录失败");
     }
   }, [relay.url, auth.username, auth.password, auth.biometric, refreshHosts]);
 
   const sendMessage = useCallback(() => {
     const body = chat.input.trim();
     const hostId = activeHostRef.current;
-    if (!hostId) { dispatch({ type: "SET_NOTICE", notice: "未连接设备，请重新进入会话" }); return; }
     if (chat.streaming || (!body && !chat.images.length)) return;
+    if (!hostId || !activeSessionRef.current) {
+      stateApi.notice("消息未发送：当前会话没有关联设备");
+      return;
+    }
+    if (pendingPromptRef.current) {
+      stateApi.notice("上一条消息仍在等待送达 Pi");
+      return;
+    }
+
     const message = body || "请查看附件图片。";
     const id = createMessageId();
-    dispatch({ type: "CHAT_ADD_MESSAGE", message: { id, role: "user", text: message, images: chat.images.map((img) => img.uri) } });
-    tunnel.send(hostId, { type: "prompt", id, message, images: chat.images.map(({ data, mimeType }) => ({ type: "image", data, mimeType })) });
-    dispatch({ type: "CHAT_SET_INPUT", input: "" });
-    dispatch({ type: "CHAT_SET_IMAGES", images: [] });
-  }, [chat, tunnel]);
+    const images = chat.images;
+    pendingPromptRef.current = { hostId, id, message, images };
+    stateApi.addMessage({
+      id,
+      role: "user",
+      text: message,
+      images: images.map((image) => image.uri),
+    });
+    stateApi.chatInput("");
+    stateApi.chatImages([]);
+
+    if (tunnel.isConnected(hostId) && sessionAttached) {
+      if (
+        tunnel.send(hostId, {
+          type: "prompt",
+          id,
+          message,
+          images: images.map(({ data, mimeType }) => ({ type: "image", data, mimeType })),
+        })
+      ) {
+        stateApi.notice("消息正在送达 Pi…");
+        return;
+      }
+    }
+
+    const host = hostsRef.current.find((item) => item.id === hostId);
+    if (!host?.online) {
+      stateApi.notice("消息已保留；设备恢复在线后将自动发送");
+      return;
+    }
+    pendingSessionRef.current = { session: activeSessionRef.current, hostId };
+    setSessionAttached(false);
+    const endpoint = relayRef.current.url;
+    tunnel.reconnect(hostId, authRef.current.token, endpoint, relayBases(endpoint).ws);
+    stateApi.notice("正在恢复连接并发送消息…");
+  }, [chat, sessionAttached, tunnel]);
+
+  const updateChatInput = useCallback((value: string) => {
+    if (value) {
+      clearTimeout(reconnectTimerRef.current);
+      clearTimeout(disconnectNoticeTimerRef.current);
+    }
+    stateApi.chatInput(value);
+  }, []);
 
   const pickImages = useCallback(async () => {
     if (chat.streaming) return;
-    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], allowsMultipleSelection: true, selectionLimit: MAX_IMAGES, base64: true, quality: 0.55 });
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      allowsMultipleSelection: true,
+      selectionLimit: MAX_IMAGES,
+      base64: true,
+      quality: 0.55,
+    });
     if (result.canceled) return;
-    const next: PromptImage[] = result.assets.flatMap((asset) => asset.base64 && asset.base64.length <= MAX_IMAGE_DATA ? [{ uri: asset.uri, data: asset.base64, mimeType: asset.mimeType || "image/jpeg" }] : []);
-    if (!next.length) { dispatch({ type: "SET_NOTICE", notice: "图片过大，请选择较小的图片" }); return; }
-    dispatch({ type: "CHAT_SET_IMAGES", images: next.slice(0, MAX_IMAGES) });
+    const next: PromptImage[] = result.assets.flatMap((asset) =>
+      asset.base64 && asset.base64.length <= MAX_IMAGE_DATA
+        ? [{ uri: asset.uri, data: asset.base64, mimeType: asset.mimeType || "image/jpeg" }]
+        : [],
+    );
+    if (!next.length) {
+      stateApi.notice("图片过大，请选择较小的图片");
+      return;
+    }
+    stateApi.chatImages(next.slice(0, MAX_IMAGES));
   }, [chat.streaming]);
 
   const toggleBiometric = useCallback(async () => {
     const next = !auth.biometric;
-    try { await saveBiometricLogin(next); await saveSession(auth.token, next); dispatch({ type: "SET_BIOMETRIC", enabled: next }); }
-    catch { await saveBiometricLogin(auth.biometric); dispatch({ type: "FAIL", message: "无法更新指纹登录设置" }); }
+    try {
+      await saveBiometricLogin(next);
+      await saveSession(auth.token, next);
+      stateApi.biometric(next);
+    } catch {
+      await saveBiometricLogin(auth.biometric);
+      stateApi.fail("无法更新指纹登录设置");
+    }
   }, [auth.biometric, auth.token]);
 
-  const logout = useCallback(async () => { tunnel.closeAll(); await clearSession(); dispatch({ type: "AUTH_LOGOUT" }); }, [tunnel]);
+  const logout = useCallback(async () => {
+    tunnel.closeAll();
+    await clearSession();
+    stateApi.logout();
+  }, [tunnel]);
 
   const pairDevice = useCallback(async () => {
     try {
-      await api(relay.url, "/v1/pairings/confirm", { method: "POST", headers: { Authorization: `Bearer ${auth.token}` }, body: JSON.stringify({ userCode: relay.pairingCode, confirm: true }) });
-      dispatch({ type: "SET_PAIRING_CODE", code: "" });
+      await api(relay.url, "/v1/pairings/confirm", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${auth.token}` },
+        body: JSON.stringify({ userCode: relay.pairingCode, confirm: true }),
+      });
+      stateApi.pairingCode("");
       await refreshHosts(auth.token);
-    } catch { /* non-critical */ }
+    } catch {
+      /* non-critical */
+    }
   }, [relay.url, relay.pairingCode, auth.token, refreshHosts]);
 
-  const openSession = useCallback((s: Session, hostId: string) => {
-    if (!hostId || !s.id) { dispatch({ type: "FAIL", message: "无法打开会话" }); return; }
-    activeHostRef.current = hostId;
-    directoryRef.current = s.directory;
-    tunnel.send(hostId, { type: s.running ? "session.attach" : "session.resume", id: createMessageId(), sessionId: s.id });
-  }, [tunnel, dispatch]);
+  const openSession = useCallback(
+    (s: Session, hostId: string) => {
+      if (!hostId || !s.id) {
+        stateApi.fail("无法打开会话");
+        return;
+      }
+      const switchingSession = activeSessionRef.current?.id !== s.id;
+      activeHostRef.current = hostId;
+      directoryRef.current = s.directory;
+      activeSessionRef.current = s;
+      if (switchingSession) {
+        stateApi.clearChat();
+        loadChatCache(s.id).then((messages) => {
+          if (activeSessionRef.current?.id === s.id) stateApi.chatMessages(messages);
+        });
+      }
+      if (!tunnel.isConnected(hostId)) {
+        const host = hosts.list.find((item) => item.id === hostId);
+        if (!host?.online) {
+          stateApi.fail("设备当前离线，无法打开会话");
+          return;
+        }
+        pendingSessionRef.current = { session: s, hostId };
+        tunnel.connect(hostId, auth.token, relay.url, relayBases(relay.url).ws);
+        stateApi.notice("正在重连设备并打开会话");
+        return;
+      }
+      if (
+        !tunnel.send(hostId, {
+          type: s.running ? "session.attach" : "session.resume",
+          id: createMessageId(),
+          sessionId: s.id,
+        })
+      ) {
+        stateApi.fail("会话连接失败，请重试");
+      }
+    },
+    [auth.token, hosts.list, relay.url, tunnel],
+  );
 
-  const createSession = useCallback((projectId: string, hostId: string) => {
-    activeHostRef.current = hostId;
-    tunnel.send(hostId, { type: "session.create", id: createMessageId(), projectId });
-  }, [tunnel]);
+  const createSession = useCallback(
+    (projectId: string, hostId: string) => {
+      const slot = hosts.slots[hostId];
+      if (session.creatingProjectId !== projectId) {
+        const selected =
+          slot?.defaultModel ||
+          (slot?.models[0] ? `${slot.models[0].provider}/${slot.models[0].id}` : "");
+        stateApi.creationModel(selected);
+        stateApi.creatingProject(projectId);
+        return;
+      }
+      if (!session.creationModel) {
+        stateApi.fail("该设备没有可用模型，暂不能创建会话");
+        return;
+      }
+      const message = {
+        type: "session.create" as const,
+        id: createMessageId(),
+        projectId,
+        model: session.creationModel,
+        thinkingLevel: session.creationThinkingLevel,
+      };
+      if (tunnel.send(hostId, message)) {
+        activeHostRef.current = hostId;
+        stateApi.creatingProject("");
+        return;
+      }
+      const host = hosts.list.find((item) => item.id === hostId);
+      if (!host?.online) {
+        stateApi.fail("设备当前离线，无法新建会话");
+        return;
+      }
+      pendingCreateRef.current = {
+        projectId,
+        hostId,
+        model: session.creationModel,
+        thinkingLevel: session.creationThinkingLevel,
+      };
+      tunnel.connect(hostId, auth.token, relay.url, relayBases(relay.url).ws);
+      stateApi.notice("正在重连设备并新建会话");
+    },
+    [auth.token, hosts.list, hosts.slots, relay.url, session, tunnel],
+  );
 
-  const addProject = useCallback((hostId: string) => {
-    if (!session.projectDirectory.trim()) return;
-    tunnel.send(hostId, { type: "project.add", id: createMessageId(), name: session.projectName.trim(), directory: session.projectDirectory.trim() });
-  }, [session.projectDirectory, session.projectName, tunnel]);
+  const archiveSession = useCallback(
+    (item: Session) => {
+      if (
+        !item.hostId ||
+        !tunnel.send(item.hostId, {
+          type: "session.archive",
+          id: createMessageId(),
+          sessionId: item.id,
+        })
+      ) {
+        stateApi.fail("无法归档会话：设备连接已断开");
+      }
+    },
+    [tunnel],
+  );
+
+  const unarchiveSession = useCallback(
+    (item: Session) => {
+      if (
+        !item.hostId ||
+        !tunnel.send(item.hostId, {
+          type: "session.unarchive",
+          id: createMessageId(),
+          sessionId: item.id,
+        })
+      ) {
+        stateApi.fail("无法取消归档：设备连接已断开");
+      }
+    },
+    [tunnel],
+  );
+
+  const stopSession = useCallback(
+    (item: Session) => {
+      if (
+        !item.hostId ||
+        !tunnel.send(item.hostId, {
+          type: "session.stop",
+          id: createMessageId(),
+          sessionId: item.id,
+        })
+      ) {
+        stateApi.fail("无法停止会话：设备连接已断开");
+      }
+    },
+    [tunnel],
+  );
+
+  const selectChatModel = useCallback(
+    (model: string) => {
+      const separator = model.indexOf("/");
+      if (separator <= 0 || separator === model.length - 1) return;
+      if (
+        !tunnel.send(activeHostRef.current, {
+          type: "set_model",
+          id: createMessageId(),
+          provider: model.slice(0, separator),
+          modelId: model.slice(separator + 1),
+        })
+      ) {
+        stateApi.fail("模型切换失败：设备连接已断开");
+      }
+    },
+    [tunnel],
+  );
+
+  const selectThinkingLevel = useCallback(
+    (level: ThinkingLevel) => {
+      if (
+        !tunnel.send(activeHostRef.current, {
+          type: "set_thinking_level",
+          id: createMessageId(),
+          level,
+        })
+      ) {
+        stateApi.fail("思考强度更新失败：设备连接已断开");
+      }
+    },
+    [tunnel],
+  );
+
+  const compactContext = useCallback(() => {
+    if (chat.streaming || chat.compacting) return;
+    if (!tunnel.send(activeHostRef.current, { type: "compact", id: createMessageId() })) {
+      stateApi.fail("上下文压缩失败：设备连接已断开");
+      return;
+    }
+    stateApi.chatCompacting(true);
+    stateApi.notice("正在压缩上下文");
+  }, [chat.compacting, chat.streaming, tunnel]);
+
+  const addProject = useCallback(
+    (hostId: string) => {
+      if (!session.projectDirectory.trim()) return;
+      if (
+        !tunnel.send(hostId, {
+          type: "project.add",
+          id: createMessageId(),
+          name: session.projectName.trim(),
+          directory: session.projectDirectory.trim(),
+        })
+      ) {
+        stateApi.fail("设备连接已断开，无法添加项目");
+      }
+    },
+    [session.projectDirectory, session.projectName, tunnel],
+  );
 
   // merge all slots into flat lists for display
   const allProjects = useMemo(() => {
@@ -191,7 +651,6 @@ export default function App() {
   }, [hosts.slots]);
 
   const colors = palettes[ui.theme];
-  const anyConnected = hosts.connectedIds.length > 0;
 
   // --- render ---
 
@@ -199,7 +658,7 @@ export default function App() {
     return (
       <ColorContext.Provider value={colors}>
         <SafeAreaView style={[styles.center, { backgroundColor: colors.background }]}>
-          <ActivityIndicator />
+          <LoadingDots label="正在恢复工作区" />
         </SafeAreaView>
       </ColorContext.Provider>
     );
@@ -209,27 +668,60 @@ export default function App() {
     return (
       <ColorContext.Provider value={colors}>
         <Login
-          locked={auth.locked} relayUrl={relay.url} username={auth.username} password={auth.password} notice={conn.notice}
-          onRelayChange={(v) => dispatch({ type: "SET_RELAY_URL", url: v })}
-          onUsernameChange={(v) => dispatch({ type: "AUTH_SET_FIELD", field: "username", value: v })}
-          onPasswordChange={(v) => dispatch({ type: "AUTH_SET_FIELD", field: "password", value: v })}
-          onLogin={login} onUnlock={restore}
+          locked={auth.locked}
+          relayUrl={relay.url}
+          username={auth.username}
+          password={auth.password}
+          notice={conn.notice}
+          onRelayChange={stateApi.relayUrl}
+          onUsernameChange={stateApi.username}
+          onPasswordChange={stateApi.password}
+          onLogin={login}
+          onUnlock={restore}
         />
       </ColorContext.Provider>
     );
   }
 
-  const subtitle = nav.page === "projects" ? "项目与下级会话" : nav.page === "sessions" ? "最近与全部会话" : "账号、设备与偏好";
+  const subtitle =
+    nav.page === "projects"
+      ? "按设备查看项目与会话"
+      : nav.page === "sessions"
+        ? "最近会话与时间线"
+        : "账号、设备与偏好";
 
-  const navigation = (
-    <View style={[wide ? styles.sideNav : styles.bottomNav, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-      {wide && <Text style={[styles.brand, { color: colors.text }]}>Lay</Text>}
-      {pages.map((item) => (
-        <Pressable key={item.page} style={styles.navItem} onPress={() => dispatch({ type: "SET_PAGE", page: item.page })} accessibilityLabel={item.label}>
-          {pageIcon(item.page, nav.page === item.page ? colors.accent : colors.muted)}
-          {wide && <Text style={[styles.navText, { color: nav.page === item.page ? colors.accent : colors.muted }]}>{item.label}</Text>}
-        </Pressable>
-      ))}
+  const navItems = pages.map((item) => {
+    const selected = nav.page === item.page;
+    return (
+      <Pressable
+        key={item.page}
+        style={styles.navItem}
+        onPress={() => stateApi.page(item.page)}
+        accessibilityLabel={item.label}
+      >
+        <Text
+          style={[
+            styles.navText,
+            { color: selected ? colors.accent : colors.muted },
+            selected && styles.navTextSelected,
+          ]}
+        >
+          {item.label}
+        </Text>
+      </Pressable>
+    );
+  });
+
+  const navigation = wide ? (
+    <View style={[styles.sideNav, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+      <Text style={[styles.brand, { color: colors.text }]}>Lay</Text>
+      {navItems}
+    </View>
+  ) : (
+    <View
+      style={[styles.bottomNav, { borderColor: colors.border, backgroundColor: colors.background }]}
+    >
+      {navItems}
     </View>
   );
 
@@ -239,44 +731,85 @@ export default function App() {
         <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
           <StatusBar style={ui.theme === "dark" ? "light" : "dark"} />
           <Chat
-            connected={true}
+            onDismissNotice={() => stateApi.notice("")}
+            connected={Boolean(activeHostRef.current && tunnel.isConnected(activeHostRef.current))}
+            sessionAttached={sessionAttached}
             streaming={chat.streaming}
             directory={directoryRef.current}
             notice={conn.notice}
-            messages={chat.messages} input={chat.input} images={chat.images} listRef={listRef}
-            onBack={() => dispatch({ type: "CLOSE_CHAT" })}
-            onInputChange={(v) => dispatch({ type: "CHAT_SET_INPUT", input: v })}
+            messages={chat.messages}
+            input={chat.input}
+            images={chat.images}
+            listRef={listRef}
+            onBack={stateApi.closeChat}
+            onInputChange={updateChatInput}
             onPickImage={pickImages}
-            onRemoveImage={(uri) => dispatch({ type: "CHAT_SET_IMAGES", images: chat.images.filter((img) => img.uri !== uri) })}
+            onRemoveImage={(uri) =>
+              stateApi.chatImages(chat.images.filter((img) => img.uri !== uri))
+            }
             onSend={sendMessage}
-            onStop={() => tunnel.send(activeHostRef.current, { type: "abort", id: createMessageId() })}
+            onStop={() =>
+              tunnel.send(activeHostRef.current, { type: "abort", id: createMessageId() })
+            }
+            model={chat.model}
+            thinkingLevel={chat.thinkingLevel}
+            models={chat.availableModels}
+            thinkingLevels={chat.availableThinkingLevels}
+            contextUsage={chat.contextUsage}
+            compacting={chat.compacting}
+            onSelectModel={selectChatModel}
+            onSelectThinkingLevel={selectThinkingLevel}
+            onCompact={compactContext}
           />
         </SafeAreaView>
       ) : (
         <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
           <StatusBar style={ui.theme === "dark" ? "light" : "dark"} />
           <View style={[styles.shell, !wide && styles.mobileShell]}>
-            {wide && navigation}
             <View style={styles.content}>
-              <Header title={nav.page === "projects" ? "项目" : nav.page === "sessions" ? "会话" : "我的"} subtitle={subtitle} />
+              <Header
+                title={nav.page === "projects" ? "项目" : nav.page === "sessions" ? "会话" : "我的"}
+                subtitle={subtitle}
+              />
+              {conn.notice && (
+                <Text style={[styles.pageNotice, { color: colors.error }]}>{conn.notice}</Text>
+              )}
               {nav.page === "projects" && (
                 <Projects
+                  hosts={hosts.list}
+                  connectedIds={hosts.connectedIds}
                   projects={allProjects}
                   sessions={allSessions}
-                  name={session.projectName} directory={session.projectDirectory} expanded={session.expandedProject}
-                  onNameChange={(v) => dispatch({ type: "SET_PROJECT_NAME", name: v })}
-                  onDirectoryChange={(v) => dispatch({ type: "SET_PROJECT_DIRECTORY", directory: v })}
-                  onExpand={(id) => dispatch({ type: "SET_EXPANDED_PROJECT", id })}
-                  onAdd={() => {
-                    // add to the first connected host
-                    const first = hosts.connectedIds[0];
-                    if (first) addProject(first);
-                  }}
+                  name={session.projectName}
+                  directory={session.projectDirectory}
+                  expanded={session.expandedProject}
+                  onNameChange={stateApi.projectName}
+                  onDirectoryChange={stateApi.projectDirectory}
+                  onExpand={stateApi.expandedProject}
+                  onAdd={addProject}
                   onCreate={(projectId) => {
-                    const proj = allProjects.find((p) => p.id === projectId);
-                    if (proj) createSession(projectId, proj.hostId);
+                    const project = allProjects.find((item) => item.id === projectId);
+                    if (!project?.hostId) {
+                      stateApi.fail("未找到项目所属设备，无法新建会话");
+                      return;
+                    }
+                    createSession(project.id, project.hostId);
                   }}
                   onOpen={(s) => openSession(s, s.hostId!)}
+                  onArchive={archiveSession}
+                  onStop={stopSession}
+                  creatingProjectId={session.creatingProjectId}
+                  models={
+                    hosts.slots[
+                      allProjects.find((item) => item.id === session.creatingProjectId)?.hostId ||
+                        ""
+                    ]?.models || []
+                  }
+                  selectedModel={session.creationModel}
+                  selectedThinkingLevel={session.creationThinkingLevel}
+                  onSelectModel={stateApi.creationModel}
+                  onSelectThinkingLevel={stateApi.creationThinking}
+                  onCancelCreate={() => stateApi.creatingProject("")}
                 />
               )}
               {nav.page === "sessions" && (
@@ -284,21 +817,31 @@ export default function App() {
                   hosts={hosts.list}
                   projects={allProjects}
                   sessions={allSessions}
+                  deviceFilter={session.deviceFilter}
                   projectFilter={session.projectFilter}
-                  onProjectFilter={(v) => dispatch({ type: "SET_PROJECT_FILTER", id: v })}
+                  onDeviceFilter={stateApi.deviceFilter}
+                  onProjectFilter={stateApi.projectFilter}
                   onOpen={(s) => openSession(s, s.hostId!)}
+                  onArchive={archiveSession}
+                  onUnarchive={unarchiveSession}
+                  onStop={stopSession}
                 />
               )}
               {nav.page === "me" && (
                 <Me
-                  user={auth.user!} hosts={hosts.list} connectedIds={hosts.connectedIds}
-                  status={conn.status} relayUrl={relay.url} pairingCode={relay.pairingCode}
-                  biometric={auth.biometric} dark={ui.theme === "dark"}
-                  onPairingChange={(v) => dispatch({ type: "SET_PAIRING_CODE", code: v })}
+                  user={auth.user!}
+                  hosts={hosts.list}
+                  connectedIds={hosts.connectedIds}
+                  relayUrl={relay.url}
+                  pairingCode={relay.pairingCode}
+                  biometric={auth.biometric}
+                  dark={ui.theme === "dark"}
+                  onPairingChange={stateApi.pairingCode}
+                  onRelayChange={stateApi.relayUrl}
+                  onThemeToggle={stateApi.toggleTheme}
+                  onBiometricToggle={toggleBiometric}
+                  onLogout={logout}
                   onPair={pairDevice}
-                  onRelayChange={(v) => dispatch({ type: "SET_RELAY_URL", url: v })}
-                  onThemeToggle={() => dispatch({ type: "TOGGLE_THEME" })}
-                  onBiometricToggle={toggleBiometric} onLogout={logout}
                 />
               )}
             </View>
@@ -313,12 +856,24 @@ export default function App() {
 const styles = StyleSheet.create({
   safe: { flex: 1 },
   shell: { flex: 1, flexDirection: "row" },
-  mobileShell: { flexDirection: "column" },
+  mobileShell: { flexDirection: "column", position: "relative" },
   content: { flex: 1 },
   center: { flex: 1, justifyContent: "center", alignItems: "center" },
   sideNav: { width: 150, borderRightWidth: StyleSheet.hairlineWidth, padding: 12, gap: 8 },
-  bottomNav: { minHeight: 58, flexDirection: "row", borderTopWidth: StyleSheet.hairlineWidth },
+  bottomNav: {
+    position: "absolute",
+    left: 20,
+    right: 20,
+    bottom: 14,
+    height: 58,
+    flexDirection: "row",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 14,
+    overflow: "hidden",
+  },
   brand: { fontSize: 21, fontWeight: "800", marginBottom: 18 },
-  navItem: { flex: 1, minHeight: 46, alignItems: "center", justifyContent: "center", gap: 4 },
-  navText: { fontSize: 12, fontWeight: "600" },
+  navItem: { flex: 1, minHeight: 54, alignItems: "center", justifyContent: "center" },
+  navText: { fontSize: 14, fontWeight: "500" },
+  navTextSelected: { fontWeight: "800" },
+  pageNotice: { paddingHorizontal: 20, paddingTop: 10, fontSize: 13, lineHeight: 19 },
 });

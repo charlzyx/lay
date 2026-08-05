@@ -11,7 +11,8 @@ export function parseHistory(value: unknown): ChatMessage[] {
 
     if (msg.role === "user") {
       const text = extractText(msg.content);
-      if (text) result.push({ id: key, role: "user", text });
+      const images = extractImages(msg.content);
+      if (text || images.length) result.push({ id: key, role: "user", text, images });
     }
 
     if (msg.role === "assistant" && Array.isArray(msg.content)) {
@@ -26,6 +27,10 @@ export function parseHistory(value: unknown): ChatMessage[] {
       if (text || reasoning) {
         result.push({ id: key, role: "assistant", text, reasoning: reasoning || undefined });
       }
+      const error = typeof msg.errorMessage === "string" ? msg.errorMessage : "";
+      if (!text && !reasoning && error) {
+        result.push({ id: key, role: "system", text: `模型请求失败：${error}` });
+      }
     }
 
     if (msg.role === "toolResult" && Array.isArray(msg.content)) {
@@ -36,15 +41,44 @@ export function parseHistory(value: unknown): ChatMessage[] {
 
   return result;
 }
+export function reconcileHistory(current: ChatMessage[], history: ChatMessage[]): ChatMessage[] {
+  const unmatchedHistoryUsers = history.filter((message) => message.role === "user");
+  const pending = current.filter((message) => {
+    if (message.role !== "user" || message.id.startsWith("history-")) return false;
+    const match = unmatchedHistoryUsers.findIndex(
+      (candidate) =>
+        candidate.text === message.text &&
+        Boolean(candidate.images?.length) === Boolean(message.images?.length),
+    );
+    if (match < 0) return true;
+    unmatchedHistoryUsers.splice(match, 1);
+    return false;
+  });
+  return [...history, ...pending];
+}
 
 function extractText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content
     .flatMap((part) =>
-      typeof part === "object" && part !== null && typeof (part as Record<string, unknown>).text === "string"
+      typeof part === "object" &&
+      part !== null &&
+      typeof (part as Record<string, unknown>).text === "string"
         ? [(part as Record<string, unknown>).text as string]
         : [],
     )
     .join("");
+}
+
+function extractImages(content: unknown): string[] {
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((part) => {
+    if (typeof part !== "object" || part === null) return [];
+    const value = part as Record<string, unknown>;
+    if (value.type !== "image") return [];
+    const data = typeof value.data === "string" ? value.data : "";
+    const mimeType = typeof value.mimeType === "string" ? value.mimeType : "image/jpeg";
+    return data ? [`data:${mimeType};base64,${data}`] : [];
+  });
 }

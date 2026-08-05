@@ -1,20 +1,65 @@
+import { useCallback, useMemo, useState } from "react";
+import type { AppState, HostSlot, StateUpdate } from "../domain/state";
+import type {
+  ChatMessage,
+  Host,
+  ModelOption,
+  Page,
+  PromptImage,
+  Session,
+  ThinkingLevel,
+  User,
+} from "../domain/types";
 import { createMessageId } from "../domain/id";
-import type { AppAction, AppState, HostSlot } from "../domain/state";
-import type { MessageRole, Page, Session } from "../domain/types";
 
-export type { AppAction, AppState, HostSlot } from "../domain/state";
+export type { AppState, HostSlot, StateUpdate } from "../domain/state";
 
-const emptySlot = (): HostSlot => ({ projects: [], sessions: [], directory: "" });
+const emptySlot = (): HostSlot => ({
+  projects: [],
+  sessions: [],
+  directory: "",
+  models: [],
+  defaultModel: "",
+});
 
 export function createInitialState(relayUrl: string): AppState {
   return {
-    auth: { configured: false, locked: false, biometric: true, token: "", user: null, username: "", password: "" },
+    auth: {
+      configured: false,
+      locked: false,
+      biometric: true,
+      token: "",
+      user: null,
+      username: "",
+      password: "",
+    },
     relay: { url: relayUrl, pairingCode: "" },
     hosts: { list: [], activeId: "", connectedIds: [], slots: {} },
     nav: { page: "sessions", chatOpen: false },
     conn: { status: "未连接", notice: "" },
-    session: { expandedProject: "", projectName: "", projectDirectory: "", deviceFilter: "", projectFilter: "" },
-    chat: { messages: [], input: "", images: [], streaming: false, streamKey: "" },
+    session: {
+      expandedProject: "",
+      projectName: "",
+      projectDirectory: "",
+      deviceFilter: "",
+      projectFilter: "",
+      creatingProjectId: "",
+      creationModel: "",
+      creationThinkingLevel: "medium",
+    },
+    chat: {
+      messages: [],
+      input: "",
+      images: [],
+      streaming: false,
+      compacting: false,
+      streamKey: "",
+      model: null,
+      thinkingLevel: null,
+      availableModels: [],
+      availableThinkingLevels: [],
+      contextUsage: null,
+    },
     ui: { theme: "light" },
   };
 }
@@ -24,188 +69,213 @@ function slotFor(state: AppState, hostId: string): HostSlot {
 }
 
 function updateSlot(state: AppState, hostId: string, patch: Partial<HostSlot>): AppState {
-  const current = slotFor(state, hostId);
   return {
     ...state,
     hosts: {
       ...state.hosts,
-      slots: { ...state.hosts.slots, [hostId]: { ...current, ...patch } },
+      slots: { ...state.hosts.slots, [hostId]: { ...slotFor(state, hostId), ...patch } },
     },
   };
 }
 
 function mergeSessions(existing: Session[], incoming: Session[]): Session[] {
-  return [...existing.filter((o) => !incoming.some((s) => s.id === o.id)), ...incoming].sort(
-    (a, b) => b.createdAt.localeCompare(a.createdAt),
-  );
+  return [
+    ...existing.filter((old) => !incoming.some((next) => next.id === old.id)),
+    ...incoming,
+  ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-export function appReducer(state: AppState, action: AppAction): AppState {
-  switch (action.type) {
-    case "AUTH_CONFIGURED":
-      return { ...state, auth: { ...state.auth, configured: true } };
-
-    case "AUTH_AUTHENTICATED": {
-      const activeId = action.hosts[0]?.id || "";
-      return {
-        ...state,
-        auth: { ...state.auth, configured: true, locked: false, token: action.token, user: action.user, password: "" },
-        hosts: { ...state.hosts, list: action.hosts, activeId, slots: {} },
-        session: { ...state.session, deviceFilter: activeId },
-        nav: action.navigateToMe ? { ...state.nav, page: "me" as Page } : state.nav,
-      };
-    }
-
-    case "AUTH_LOCKED":
-      return { ...state, auth: { ...state.auth, locked: action.locked } };
-
-    case "AUTH_LOGOUT":
-      return { ...createInitialState(state.relay.url), auth: { ...createInitialState(state.relay.url).auth, configured: true } };
-
-    case "AUTH_SET_FIELD":
-      return { ...state, auth: { ...state.auth, [action.field]: action.value } };
-
-    case "SET_BIOMETRIC":
-      return { ...state, auth: { ...state.auth, biometric: action.enabled } };
-
-    case "SET_RELAY_URL":
-      return { ...state, relay: { ...state.relay, url: action.url } };
-
-    case "SET_PAIRING_CODE":
-      return { ...state, relay: { ...state.relay, pairingCode: action.code } };
-
-    case "HOSTS_SET": {
-      const activeId = (action.setActive && action.hosts[0]) ? action.hosts[0].id : state.hosts.activeId;
-      return {
-        ...state,
-        hosts: { ...state.hosts, list: action.hosts, activeId },
-        session: { ...state.session, deviceFilter: activeId },
-      };
-    }
-
-    case "HOST_SELECT":
-      return {
-        ...state,
-        hosts: { ...state.hosts, activeId: action.id },
-        session: { ...state.session, deviceFilter: action.id, projectFilter: "" },
-      };
-
-    case "HOST_CONNECTED":
-      return {
-        ...state,
-        hosts: {
-          ...state.hosts,
-          connectedIds: state.hosts.connectedIds.includes(action.id)
-            ? state.hosts.connectedIds
-            : [...state.hosts.connectedIds, action.id],
-        },
-        conn: { ...state.conn, status: "已连接", notice: "" },
-      };
-
-    case "HOST_DISCONNECTED":
-      return {
-        ...state,
-        hosts: {
-          ...state.hosts,
-          connectedIds: state.hosts.connectedIds.filter((id) => id !== action.id),
-        },
-      };
-
-    case "HOST_SLOT_UPDATE": {
-      let next = updateSlot(state, action.hostId, action.slot);
-      const slot = next.hosts.slots[action.hostId];
-      if (action.slot.sessions && slot) {
-        const merged = mergeSessions(slotFor(state, action.hostId).sessions, action.slot.sessions);
-        next = updateSlot(next, action.hostId, { sessions: merged });
-      }
-      return next;
-    }
-
-    case "SET_PAGE":
-      return { ...state, nav: { ...state.nav, page: action.page, chatOpen: false } };
-
-    case "OPEN_CHAT":
-      return { ...state, nav: { ...state.nav, chatOpen: true } };
-
-    case "CLOSE_CHAT":
-      return { ...state, nav: { ...state.nav, chatOpen: false } };
-
-    case "SET_STATUS":
-      return { ...state, conn: { ...state.conn, status: action.status } };
-
-    case "SET_NOTICE":
-      return { ...state, conn: { ...state.conn, notice: action.notice } };
-
-    case "FAIL":
-      return { ...state, conn: { ...state.conn, notice: action.message, status: "错误" } };
-
-    case "SET_EXPANDED_PROJECT":
-      return { ...state, session: { ...state.session, expandedProject: action.id } };
-
-    case "SET_PROJECT_NAME":
-      return { ...state, session: { ...state.session, projectName: action.name } };
-
-    case "SET_PROJECT_DIRECTORY":
-      return { ...state, session: { ...state.session, projectDirectory: action.directory } };
-
-    case "SET_DEVICE_FILTER":
-      return { ...state, session: { ...state.session, deviceFilter: action.id, projectFilter: "" } };
-
-    case "SET_PROJECT_FILTER":
-      return { ...state, session: { ...state.session, projectFilter: action.id } };
-
-    case "CHAT_ADD_MESSAGE":
-      return { ...state, chat: { ...state.chat, messages: [...state.chat.messages, action.message] } };
-
-    case "CHAT_APPEND_DELTA": {
-      const key = state.chat.streamKey || createMessageId();
-      const existing = state.chat.messages.find((m) => m.id === key);
-      if (!existing) {
-        return {
-          ...state,
-          chat: {
-            ...state.chat,
-            streamKey: key,
-            messages: [...state.chat.messages, {
-              id: key, role: "assistant" as MessageRole,
-              text: action.thinking ? "" : action.delta,
-              reasoning: action.thinking ? action.delta : undefined,
-            }],
+export function useAppState(relayUrl: string) {
+  const [state, setState] = useState(() => createInitialState(relayUrl));
+  const update = useCallback((change: StateUpdate) => setState(change), []);
+  const api = useMemo(
+    () => ({
+      applyInbound: (updates: StateUpdate[]) =>
+        update((current) => updates.reduce((next, effect) => effect(next), current)),
+      configured: () =>
+        update((current) => ({ ...current, auth: { ...current.auth, configured: true } })),
+      authenticated: (token: string, user: User, hosts: Host[]) =>
+        update((current) => {
+          const activeId = hosts[0]?.id || "";
+          return {
+            ...current,
+            auth: { ...current.auth, configured: true, locked: false, token, user, password: "" },
+            hosts: { ...current.hosts, list: hosts, activeId, slots: {} },
+            session: { ...current.session, deviceFilter: activeId },
+          };
+        }),
+      locked: (locked: boolean) =>
+        update((current) => ({ ...current, auth: { ...current.auth, locked } })),
+      logout: () =>
+        update((current) => ({
+          ...createInitialState(current.relay.url),
+          auth: { ...createInitialState(current.relay.url).auth, configured: true },
+        })),
+      username: (username: string) =>
+        update((current) => ({ ...current, auth: { ...current.auth, username } })),
+      password: (password: string) =>
+        update((current) => ({ ...current, auth: { ...current.auth, password } })),
+      biometric: (biometric: boolean) =>
+        update((current) => ({ ...current, auth: { ...current.auth, biometric } })),
+      relayUrl: (url: string) =>
+        update((current) => ({ ...current, relay: { ...current.relay, url } })),
+      pairingCode: (pairingCode: string) =>
+        update((current) => ({ ...current, relay: { ...current.relay, pairingCode } })),
+      hosts: (hosts: Host[]) =>
+        update((current) => ({ ...current, hosts: { ...current.hosts, list: hosts } })),
+      connected: (id: string) =>
+        update((current) => ({
+          ...current,
+          hosts: {
+            ...current.hosts,
+            connectedIds: current.hosts.connectedIds.includes(id)
+              ? current.hosts.connectedIds
+              : [...current.hosts.connectedIds, id],
           },
-        };
-      }
-      return {
-        ...state,
-        chat: {
-          ...state.chat,
-          messages: state.chat.messages.map((m) =>
-            m.id !== key ? m : action.thinking
-              ? { ...m, reasoning: (m.reasoning || "") + action.delta }
-              : { ...m, text: m.text + action.delta },
-          ),
-        },
-      };
-    }
-
-    case "CHAT_SET_INPUT":
-      return { ...state, chat: { ...state.chat, input: action.input } };
-
-    case "CHAT_SET_IMAGES":
-      return { ...state, chat: { ...state.chat, images: action.images } };
-
-    case "CHAT_START_STREAMING":
-      return { ...state, chat: { ...state.chat, streaming: true, streamKey: createMessageId() }, conn: { ...state.conn, status: "Pi 正在回复" } };
-
-    case "CHAT_STOP_STREAMING":
-      return { ...state, chat: { ...state.chat, streaming: false, streamKey: "" }, conn: { ...state.conn, status: "已连接" } };
-
-    case "CHAT_CLEAR":
-      return { ...state, chat: { ...state.chat, messages: [], input: "", images: [], streaming: false, streamKey: "" } };
-
-    case "TOGGLE_THEME":
-      return { ...state, ui: { ...state.ui, theme: state.ui.theme === "light" ? "dark" : "light" } };
-
-    default:
-      return state;
-  }
+          conn: { ...current.conn, status: "已连接", notice: "" },
+        })),
+      disconnected: (id: string) =>
+        update((current) => ({
+          ...current,
+          hosts: {
+            ...current.hosts,
+            connectedIds: current.hosts.connectedIds.filter((hostId) => hostId !== id),
+          },
+        })),
+      slotProjects: (hostId: string, projects: AppState["hosts"]["slots"][string]["projects"]) =>
+        update((current) => updateSlot(current, hostId, { projects })),
+      slotSessions: (hostId: string, sessions: Session[]) =>
+        update((current) =>
+          updateSlot(current, hostId, {
+            sessions: mergeSessions(slotFor(current, hostId).sessions, sessions),
+          }),
+        ),
+      slotModels: (hostId: string, models: ModelOption[], defaultModel: string) =>
+        update((current) => updateSlot(current, hostId, { models, defaultModel })),
+      directory: (hostId: string, directory: string) =>
+        update((current) => updateSlot(current, hostId, { directory })),
+      page: (page: Page) =>
+        update((current) => ({ ...current, nav: { ...current.nav, page, chatOpen: false } })),
+      openChat: () =>
+        update((current) => ({ ...current, nav: { ...current.nav, chatOpen: true } })),
+      closeChat: () =>
+        update((current) => ({ ...current, nav: { ...current.nav, chatOpen: false } })),
+      notice: (notice: string) =>
+        update((current) => ({ ...current, conn: { ...current.conn, notice } })),
+      fail: (notice: string) =>
+        update((current) => ({ ...current, conn: { ...current.conn, notice, status: "错误" } })),
+      expandedProject: (expandedProject: string) =>
+        update((current) => ({ ...current, session: { ...current.session, expandedProject } })),
+      projectName: (projectName: string) =>
+        update((current) => ({ ...current, session: { ...current.session, projectName } })),
+      projectDirectory: (projectDirectory: string) =>
+        update((current) => ({ ...current, session: { ...current.session, projectDirectory } })),
+      deviceFilter: (deviceFilter: string) =>
+        update((current) => ({
+          ...current,
+          session: { ...current.session, deviceFilter, projectFilter: "" },
+        })),
+      projectFilter: (projectFilter: string) =>
+        update((current) => ({ ...current, session: { ...current.session, projectFilter } })),
+      creatingProject: (creatingProjectId: string) =>
+        update((current) => ({ ...current, session: { ...current.session, creatingProjectId } })),
+      creationModel: (creationModel: string) =>
+        update((current) => ({ ...current, session: { ...current.session, creationModel } })),
+      creationThinking: (creationThinkingLevel: ThinkingLevel) =>
+        update((current) => ({
+          ...current,
+          session: { ...current.session, creationThinkingLevel },
+        })),
+      chatInput: (input: string) =>
+        update((current) => ({ ...current, chat: { ...current.chat, input } })),
+      chatImages: (images: PromptImage[]) =>
+        update((current) => ({ ...current, chat: { ...current.chat, images } })),
+      chatCompacting: (compacting: boolean) =>
+        update((current) => ({ ...current, chat: { ...current.chat, compacting } })),
+      chatMessages: (messages: ChatMessage[]) =>
+        update((current) => ({ ...current, chat: { ...current.chat, messages } })),
+      addMessage: (message: ChatMessage) =>
+        update((current) => ({
+          ...current,
+          chat: { ...current.chat, messages: [...current.chat.messages, message] },
+        })),
+      clearChat: () =>
+        update((current) => ({
+          ...current,
+          chat: {
+            ...current.chat,
+            messages: [],
+            input: "",
+            images: [],
+            streaming: false,
+            compacting: false,
+            streamKey: "",
+            model: null,
+            thinkingLevel: null,
+            availableModels: [],
+            availableThinkingLevels: [],
+            contextUsage: null,
+          },
+        })),
+      controls: (
+        patch: Partial<
+          Pick<
+            AppState["chat"],
+            "model" | "thinkingLevel" | "availableModels" | "availableThinkingLevels"
+          >
+        >,
+      ) => update((current) => ({ ...current, chat: { ...current.chat, ...patch } })),
+      contextUsage: (contextUsage: AppState["chat"]["contextUsage"]) =>
+        update((current) => ({ ...current, chat: { ...current.chat, contextUsage } })),
+      streaming: (streaming: boolean) =>
+        update((current) => ({
+          ...current,
+          chat: { ...current.chat, streaming, streamKey: streaming ? createMessageId() : "" },
+          conn: { ...current.conn, status: streaming ? "Pi 正在回复" : "已连接" },
+        })),
+      appendDelta: (delta: string, thinking: boolean) =>
+        update((current) => {
+          const streamKey = current.chat.streamKey || createMessageId();
+          const message = current.chat.messages.find((item) => item.id === streamKey);
+          if (!message)
+            return {
+              ...current,
+              chat: {
+                ...current.chat,
+                streamKey,
+                messages: [
+                  ...current.chat.messages,
+                  {
+                    id: streamKey,
+                    role: "assistant",
+                    text: thinking ? "" : delta,
+                    reasoning: thinking ? delta : undefined,
+                  },
+                ],
+              },
+            };
+          return {
+            ...current,
+            chat: {
+              ...current.chat,
+              streamKey,
+              messages: current.chat.messages.map((item) =>
+                item.id !== streamKey
+                  ? item
+                  : thinking
+                    ? { ...item, reasoning: (item.reasoning || "") + delta }
+                    : { ...item, text: item.text + delta },
+              ),
+            },
+          };
+        }),
+      toggleTheme: () =>
+        update((current) => ({
+          ...current,
+          ui: { ...current.ui, theme: current.ui.theme === "light" ? "dark" : "light" },
+        })),
+    }),
+    [update],
+  );
+  return { state, api };
 }

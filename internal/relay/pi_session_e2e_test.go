@@ -69,6 +69,10 @@ done
 	writeJSON(t, first, map[string]any{"id": "attach", "type": "session.attach", "sessionId": sessionID})
 	readJSONType(t, first, "session.attached")
 	writeJSON(t, first, map[string]any{"id": "prompt", "type": "prompt", "message": "hello"})
+	accepted := readJSONType(t, first, "prompt.accepted")
+	if accepted["id"] != "prompt" {
+		t.Fatalf("unexpected prompt acknowledgement: %+v", accepted)
+	}
 	readJSONType(t, first, "agent_start")
 	readJSONType(t, first, "message_update")
 	readJSONType(t, first, "agent_settled")

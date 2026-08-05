@@ -1,84 +1,282 @@
-import type { AppAction } from "./state";
 import { createMessageId } from "./id";
-import { parseHistory } from "./history";
+import { parseHistory, reconcileHistory } from "./history";
 import { errorMessage, type InboundMessage, type OutboundMessage } from "./protocol";
+import type { StateUpdate } from "./state";
 
 export type TunnelCmd = { type: "send"; hostId: string; msg: OutboundMessage };
-export type DispatchResult = { actions: AppAction[]; tunnelCmds: TunnelCmd[] };
+export type InboundEffect = { updates: StateUpdate[]; tunnelCmds: TunnelCmd[] };
 
-export function dispatchInbound(msg: InboundMessage, hostId: string): DispatchResult {
-  const actions: AppAction[] = [];
+export function handleInbound(msg: InboundMessage, hostId: string): InboundEffect {
+  const updates: StateUpdate[] = [];
   const tunnelCmds: TunnelCmd[] = [];
-  const send = (m: OutboundMessage) => tunnelCmds.push({ type: "send", hostId, msg: m });
+  const send = (message: OutboundMessage) =>
+    tunnelCmds.push({ type: "send", hostId, msg: message });
+  const notice = (text: string) =>
+    updates.push((state) => ({ ...state, conn: { ...state.conn, notice: text } }));
+  const fail = (text: string) =>
+    updates.push((state) => ({ ...state, conn: { ...state.conn, notice: text, status: "错误" } }));
 
   if (msg.type === "bridge.ready") {
-    actions.push({ type: "HOST_CONNECTED", id: hostId });
+    updates.push((state) => ({
+      ...state,
+      hosts: {
+        ...state.hosts,
+        connectedIds: state.hosts.connectedIds.includes(hostId)
+          ? state.hosts.connectedIds
+          : [...state.hosts.connectedIds, hostId],
+      },
+      conn: { ...state.conn, status: "已连接", notice: "" },
+    }));
     send({ type: "projects.list", id: createMessageId() });
-    return { actions, tunnelCmds };
+    send({ type: "models.list", id: createMessageId() });
+    return { updates, tunnelCmds };
   }
 
   switch (msg.type) {
     case "bridge.process_exit":
-      actions.push({ type: "HOST_DISCONNECTED", id: hostId });
-      actions.push({ type: "FAIL", message: `Pi 已退出（code ${String(msg.exitCode ?? "")}），可在会话页恢复` });
+      fail(`Pi 已退出（code ${String(msg.exitCode ?? "")}），可在会话页恢复`);
       break;
-
     case "bridge.error":
-      actions.push({ type: "FAIL", message: errorMessage(msg) });
+      fail(errorMessage(msg));
       break;
-
     case "response":
       if (msg.command === "get_messages" && msg.success && msg.data) {
-        for (const m of parseHistory(msg.data.messages)) {
-          actions.push({ type: "CHAT_ADD_MESSAGE", message: m });
+        const messages = parseHistory(msg.data.messages);
+        updates.push((state) => ({
+          ...state,
+          chat: { ...state.chat, messages: reconcileHistory(state.chat.messages, messages) },
+        }));
+      } else if (msg.success && msg.data) {
+        const data = msg.data;
+        if (msg.command === "get_state") {
+          updates.push((state) => ({
+            ...state,
+            chat: {
+              ...state.chat,
+              model: data.model ?? state.chat.model,
+              thinkingLevel: data.thinkingLevel ?? state.chat.thinkingLevel,
+            },
+          }));
+        }
+        if (msg.command === "get_available_models" && data.models) {
+          updates.push((state) => ({
+            ...state,
+            chat: { ...state.chat, availableModels: data.models! },
+          }));
+        }
+        if (msg.command === "get_available_thinking_levels" && data.levels) {
+          updates.push((state) => ({
+            ...state,
+            chat: { ...state.chat, availableThinkingLevels: data.levels! },
+          }));
+        }
+        if (msg.command === "get_session_stats" && data.contextUsage) {
+          updates.push((state) => ({
+            ...state,
+            chat: { ...state.chat, contextUsage: data.contextUsage! },
+          }));
+        }
+        if (msg.command === "set_model" || msg.command === "set_thinking_level") {
+          notice(msg.command === "set_model" ? "模型已切换" : "思考强度已更新");
+          send({ type: "get_state", id: createMessageId() });
+          send({ type: "get_session_stats", id: createMessageId() });
+        }
+        if (msg.command === "compact") {
+          updates.push((state) => ({ ...state, chat: { ...state.chat, compacting: false } }));
+          notice(
+            `上下文已压缩：${data.tokensBefore ?? ""} → 约 ${data.estimatedTokensAfter ?? ""} tokens`,
+          );
+          send({ type: "get_state", id: createMessageId() });
+          send({ type: "get_session_stats", id: createMessageId() });
         }
       } else if (!msg.success) {
-        actions.push({ type: "FAIL", message: errorMessage(msg) });
+        if (msg.command === "compact") {
+          updates.push((state) => ({ ...state, chat: { ...state.chat, compacting: false } }));
+        }
+        fail(errorMessage(msg));
       }
       break;
-
     case "projects.list.result":
-      actions.push({ type: "HOST_SLOT_UPDATE", hostId, slot: { projects: msg.projects } });
-      for (const project of msg.projects) {
-        send({ type: "sessions.list", id: `sessions-${project.id}`, projectId: project.id });
-      }
+      updates.push((state) => ({
+        ...state,
+        hosts: {
+          ...state.hosts,
+          slots: {
+            ...state.hosts.slots,
+            [hostId]: {
+              ...(state.hosts.slots[hostId] || {
+                projects: [],
+                sessions: [],
+                directory: "",
+                models: [],
+                defaultModel: "",
+              }),
+              projects: msg.projects,
+            },
+          },
+        },
+      }));
       break;
-
     case "sessions.list.result":
-      actions.push({ type: "HOST_SLOT_UPDATE", hostId, slot: { sessions: msg.sessions } });
+      updates.push((state) => {
+        const current = state.hosts.slots[hostId] || {
+          projects: [],
+          sessions: [],
+          directory: "",
+          models: [],
+          defaultModel: "",
+        };
+        const sessions = [
+          ...current.sessions.filter((old) => !msg.sessions.some((next) => next.id === old.id)),
+          ...msg.sessions,
+        ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        return {
+          ...state,
+          hosts: {
+            ...state.hosts,
+            slots: { ...state.hosts.slots, [hostId]: { ...current, sessions } },
+          },
+        };
+      });
       break;
-
     case "session.created":
     case "session.resumed":
       send({ type: "session.attach", id: createMessageId(), sessionId: msg.session.id });
       break;
-
     case "session.attached":
-      actions.push({ type: "HOST_SLOT_UPDATE", hostId, slot: { directory: msg.session.directory } });
-      actions.push({ type: "CHAT_CLEAR" });
-      actions.push({ type: "OPEN_CHAT" });
+      updates.push((state) => ({
+        ...state,
+        hosts: {
+          ...state.hosts,
+          slots: {
+            ...state.hosts.slots,
+            [hostId]: {
+              ...(state.hosts.slots[hostId] || {
+                projects: [],
+                sessions: [],
+                directory: "",
+                models: [],
+                defaultModel: "",
+              }),
+              directory: msg.session.directory,
+            },
+          },
+        },
+        nav: { ...state.nav, chatOpen: true },
+        chat: {
+          ...state.chat,
+          streaming: false,
+          compacting: false,
+          streamKey: "",
+          model: msg.session.model
+            ? (state.hosts.slots[hostId]?.models.find(
+                (item) => `${item.provider}/${item.id}` === msg.session.model,
+              ) ?? null)
+            : null,
+          thinkingLevel: msg.session.thinkingLevel ?? null,
+          availableModels: [],
+          availableThinkingLevels: [],
+          contextUsage: null,
+        },
+        conn: { ...state.conn, status: "已连接", notice: "" },
+      }));
       send({ type: "get_messages", id: "history" });
+      send({ type: "get_state", id: createMessageId() });
+      send({ type: "get_available_models", id: createMessageId() });
+      send({ type: "get_available_thinking_levels", id: createMessageId() });
+      send({ type: "get_session_stats", id: createMessageId() });
       break;
-
     case "agent_start":
-      actions.push({ type: "CHAT_START_STREAMING" });
+      updates.push((state) => ({
+        ...state,
+        chat: { ...state.chat, streaming: true, streamKey: createMessageId() },
+        conn: { ...state.conn, status: "Pi 正在回复" },
+      }));
       break;
-
     case "message_update": {
       const delta = msg.assistantMessageEvent;
-      if (delta) {
-        if (delta.type === "text_delta")
-          actions.push({ type: "CHAT_APPEND_DELTA", delta: String(delta.delta ?? ""), thinking: false });
-        if (delta.type === "thinking_delta")
-          actions.push({ type: "CHAT_APPEND_DELTA", delta: String(delta.delta ?? ""), thinking: true });
-      }
+      if (delta?.type !== "text_delta" && delta?.type !== "thinking_delta") break;
+      const thinking = delta.type === "thinking_delta";
+      const text = String(delta.delta ?? "");
+      updates.push((state) => {
+        const streamKey = state.chat.streamKey || createMessageId();
+        const current = state.chat.messages.find((item) => item.id === streamKey);
+        if (!current)
+          return {
+            ...state,
+            chat: {
+              ...state.chat,
+              streamKey,
+              messages: [
+                ...state.chat.messages,
+                {
+                  id: streamKey,
+                  role: "assistant",
+                  text: thinking ? "" : text,
+                  reasoning: thinking ? text : undefined,
+                },
+              ],
+            },
+          };
+        return {
+          ...state,
+          chat: {
+            ...state.chat,
+            streamKey,
+            messages: state.chat.messages.map((item) =>
+              item.id !== streamKey
+                ? item
+                : thinking
+                  ? { ...item, reasoning: (item.reasoning || "") + text }
+                  : { ...item, text: item.text + text },
+            ),
+          },
+        };
+      });
       break;
     }
-
     case "agent_settled":
-      actions.push({ type: "CHAT_STOP_STREAMING" });
+      updates.push((state) => ({
+        ...state,
+        chat: { ...state.chat, streaming: false, streamKey: "" },
+        conn: { ...state.conn, status: "已连接" },
+      }));
+      send({ type: "get_messages", id: "history" });
+      send({ type: "get_session_stats", id: createMessageId() });
+      break;
+    case "models.list.result":
+      updates.push((state) => ({
+        ...state,
+        hosts: {
+          ...state.hosts,
+          slots: {
+            ...state.hosts.slots,
+            [hostId]: {
+              ...(state.hosts.slots[hostId] || {
+                projects: [],
+                sessions: [],
+                directory: "",
+                models: [],
+                defaultModel: "",
+              }),
+              models: msg.models,
+              defaultModel: msg.defaultModel,
+            },
+          },
+        },
+      }));
+      break;
+    case "session.archived":
+    case "session.unarchived":
+      notice(msg.type === "session.archived" ? "会话已归档" : "会话已取消归档");
+      send({ type: "projects.list", id: createMessageId() });
+      send({ type: "sessions.list", id: createMessageId(), projectId: msg.session.projectId });
+      break;
+    case "session.stopped":
+      notice("会话已停止，可随时恢复");
+      send({ type: "projects.list", id: createMessageId() });
+      send({ type: "sessions.list", id: createMessageId(), projectId: msg.projectId });
       break;
   }
-
-  return { actions, tunnelCmds };
+  return { updates, tunnelCmds };
 }

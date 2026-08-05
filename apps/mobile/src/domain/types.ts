@@ -1,5 +1,22 @@
 export type Page = "projects" | "sessions" | "me";
 
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+export type ModelOption = {
+  provider: string;
+  id: string;
+  contextWindow: number;
+  reasoning: boolean;
+};
+
+export type ModelRef = string;
+
+export type ContextUsage = {
+  tokens: number | null;
+  contextWindow: number;
+  percent: number | null;
+};
+
 export type User = { id: number; username: string; role: string };
 
 export type Host = {
@@ -30,6 +47,9 @@ export type Session = {
   attached: boolean;
   exitCode?: number;
   hostId?: string;
+  model?: ModelRef;
+  thinkingLevel?: ThinkingLevel;
+  archivedAt?: string;
 };
 
 export type PromptImage = { uri: string; data: string; mimeType: string };

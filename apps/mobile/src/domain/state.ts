@@ -1,9 +1,23 @@
-import type { ChatMessage, Host, Page, Project, PromptImage, Session, User } from "./types";
+import type {
+  ChatMessage,
+  ContextUsage,
+  Host,
+  ModelOption,
+  ModelRef,
+  Page,
+  Project,
+  PromptImage,
+  Session,
+  ThinkingLevel,
+  User,
+} from "./types";
 
 export type HostSlot = {
   projects: Project[];
   sessions: Session[];
   directory: string;
+  models: ModelOption[];
+  defaultModel: ModelRef;
 };
 
 export type AppState = {
@@ -40,49 +54,26 @@ export type AppState = {
     projectDirectory: string;
     deviceFilter: string;
     projectFilter: string;
+    creatingProjectId: string;
+    creationModel: ModelRef;
+    creationThinkingLevel: ThinkingLevel;
   };
   chat: {
     messages: ChatMessage[];
     input: string;
     images: PromptImage[];
     streaming: boolean;
+    compacting: boolean;
     streamKey: string;
+    model: ModelOption | null;
+    thinkingLevel: ThinkingLevel | null;
+    availableModels: ModelOption[];
+    availableThinkingLevels: ThinkingLevel[];
+    contextUsage: ContextUsage | null;
   };
   ui: {
     theme: "light" | "dark";
   };
 };
 
-export type AppAction =
-  | { type: "AUTH_CONFIGURED" }
-  | { type: "AUTH_AUTHENTICATED"; token: string; user: User; hosts: Host[]; navigateToMe?: boolean }
-  | { type: "AUTH_LOCKED"; locked: boolean }
-  | { type: "AUTH_LOGOUT" }
-  | { type: "AUTH_SET_FIELD"; field: "username" | "password"; value: string }
-  | { type: "SET_BIOMETRIC"; enabled: boolean }
-  | { type: "SET_RELAY_URL"; url: string }
-  | { type: "SET_PAIRING_CODE"; code: string }
-  | { type: "HOSTS_SET"; hosts: Host[]; setActive?: boolean }
-  | { type: "HOST_SELECT"; id: string }
-  | { type: "HOST_CONNECTED"; id: string }
-  | { type: "HOST_DISCONNECTED"; id: string }
-  | { type: "HOST_SLOT_UPDATE"; hostId: string; slot: Partial<HostSlot> }
-  | { type: "SET_PAGE"; page: Page }
-  | { type: "OPEN_CHAT" }
-  | { type: "CLOSE_CHAT" }
-  | { type: "SET_STATUS"; status: string }
-  | { type: "SET_NOTICE"; notice: string }
-  | { type: "FAIL"; message: string }
-  | { type: "SET_EXPANDED_PROJECT"; id: string }
-  | { type: "SET_PROJECT_NAME"; name: string }
-  | { type: "SET_PROJECT_DIRECTORY"; directory: string }
-  | { type: "SET_DEVICE_FILTER"; id: string }
-  | { type: "SET_PROJECT_FILTER"; id: string }
-  | { type: "CHAT_ADD_MESSAGE"; message: ChatMessage }
-  | { type: "CHAT_APPEND_DELTA"; delta: string; thinking: boolean }
-  | { type: "CHAT_SET_INPUT"; input: string }
-  | { type: "CHAT_SET_IMAGES"; images: PromptImage[] }
-  | { type: "CHAT_START_STREAMING" }
-  | { type: "CHAT_STOP_STREAMING" }
-  | { type: "CHAT_CLEAR" }
-  | { type: "TOGGLE_THEME" };
+export type StateUpdate = (state: AppState) => AppState;

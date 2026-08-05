@@ -7,7 +7,9 @@ import { useColors } from "../theme";
 
 function CodeBlock({ text, language }: { text: string; language?: string }) {
   const c = useColors();
-  const copy = useCallback(() => { Clipboard.setStringAsync(text); }, [text]);
+  const copy = useCallback(() => {
+    Clipboard.setStringAsync(text);
+  }, [text]);
   return (
     <View style={styles.codeWrap}>
       <View style={styles.codeHeader}>
@@ -24,25 +26,38 @@ function CodeBlock({ text, language }: { text: string; language?: string }) {
 
 export function Markdown({ value }: { value: string }) {
   const c = useColors();
-  const markedStyles = useMemo<MarkedStyles>(() => ({
-    text: { color: c.text, fontSize: 15, lineHeight: 23 },
-    paragraph: { marginTop: 0, marginBottom: 10 },
-    code: { backgroundColor: "transparent", marginVertical: 6 },
-    codespan: { backgroundColor: "transparent", color: c.accent, fontSize: 13, fontFamily: "monospace" },
-    h1: { color: c.text, fontSize: 22, fontWeight: "700", marginTop: 12, marginBottom: 7 },
-    h2: { color: c.text, fontSize: 19, fontWeight: "700", marginTop: 12, marginBottom: 6 },
-    h3: { color: c.text, fontSize: 17, fontWeight: "700", marginTop: 10, marginBottom: 4 },
-    h4: { color: c.text, fontSize: 16, fontWeight: "600" },
-    h5: { color: c.text, fontSize: 15, fontWeight: "600" },
-    h6: { color: c.muted, fontSize: 14, fontWeight: "600" },
-    link: { color: c.accent, textDecorationLine: "underline" },
-    blockquote: { borderLeftWidth: 2, borderLeftColor: c.accent, paddingLeft: 10, marginVertical: 8 },
-    list: { marginBottom: 8 },
-    li: { color: c.text, fontSize: 15, lineHeight: 23 },
-    strong: { fontWeight: "700" },
-    em: { fontStyle: "italic" },
-    strikethrough: { textDecorationLine: "line-through" },
-  }), [c]);
+  const markedStyles = useMemo<MarkedStyles>(
+    () => ({
+      text: { color: c.text, fontSize: 15, lineHeight: 23 },
+      paragraph: { marginTop: 0, marginBottom: 10 },
+      code: { backgroundColor: "transparent", marginVertical: 6 },
+      codespan: {
+        backgroundColor: "transparent",
+        color: c.accent,
+        fontSize: 13,
+        fontFamily: "monospace",
+      },
+      h1: { color: c.text, fontSize: 22, fontWeight: "700", marginTop: 12, marginBottom: 7 },
+      h2: { color: c.text, fontSize: 19, fontWeight: "700", marginTop: 12, marginBottom: 6 },
+      h3: { color: c.text, fontSize: 17, fontWeight: "700", marginTop: 10, marginBottom: 4 },
+      h4: { color: c.text, fontSize: 16, fontWeight: "600" },
+      h5: { color: c.text, fontSize: 15, fontWeight: "600" },
+      h6: { color: c.muted, fontSize: 14, fontWeight: "600" },
+      link: { color: c.accent, textDecorationLine: "underline" },
+      blockquote: {
+        borderLeftWidth: 2,
+        borderLeftColor: c.accent,
+        paddingLeft: 10,
+        marginVertical: 8,
+      },
+      list: { marginBottom: 8 },
+      li: { color: c.text, fontSize: 15, lineHeight: 23 },
+      strong: { fontWeight: "700" },
+      em: { fontStyle: "italic" },
+      strikethrough: { textDecorationLine: "line-through" },
+    }),
+    [c],
+  );
 
   const renderer = useMemo(() => {
     const r = new Renderer();
@@ -51,17 +66,41 @@ export function Markdown({ value }: { value: string }) {
   }, []);
 
   return (
-    <MarkdownBase value={value} styles={markedStyles} renderer={renderer}
-      theme={{ colors: { text: c.text, link: c.accent, code: c.muted, border: c.border, background: "transparent" } }}
+    <MarkdownBase
+      value={value}
+      styles={markedStyles}
+      renderer={renderer}
+      flatListProps={{ style: { backgroundColor: "transparent" } }}
+      theme={{
+        colors: {
+          text: c.text,
+          link: c.accent,
+          code: "transparent",
+          border: c.border,
+          background: "transparent",
+        },
+      }}
     />
   );
 }
 
 const styles = StyleSheet.create({
   codeWrap: { marginVertical: 8 },
-  codeHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 10, paddingTop: 8 },
+  codeHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingHorizontal: 10,
+    paddingTop: 8,
+  },
   codeLang: { fontSize: 11, fontWeight: "700", textTransform: "uppercase" },
   copyRow: { flexDirection: "row", alignItems: "center", gap: 4 },
   copyText: { fontSize: 12, fontWeight: "600" },
-  codeBody: { fontFamily: "monospace", fontSize: 13, lineHeight: 20, paddingHorizontal: 10, paddingVertical: 10 },
+  codeBody: {
+    fontFamily: "monospace",
+    fontSize: 13,
+    lineHeight: 20,
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+  },
 });
