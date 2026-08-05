@@ -10,7 +10,7 @@ module.exports = {
   expo: {
     ...app.expo,
     version: pkg.version,
-    plugins: [...app.expo.plugins, "./plugins/with-android-release-signing"],
+    plugins: [...app.expo.plugins, "./plugins/with-android-release-signing", "./plugins/with-android-debug-application-id"],
     android: {
       ...app.expo.android,
       versionCode,

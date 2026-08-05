@@ -27,7 +27,7 @@ import type {
   ThinkingLevel,
 } from "../domain/types";
 import { useEffect, useState } from "react";
-import { useColors } from "../theme";
+import { radii, useColors } from "../theme";
 import { Chip } from "./Chip";
 import { Empty } from "./Empty";
 import { MessageBubble } from "./MessageBubble";
@@ -36,6 +36,7 @@ export function Chat({
   connected,
   sessionAttached,
   streaming,
+  streamKey,
   directory,
   notice,
   messages,
@@ -62,6 +63,7 @@ export function Chat({
   connected: boolean;
   sessionAttached: boolean;
   streaming: boolean;
+  streamKey: string;
   directory: string;
   notice: string;
   messages: ChatMessage[];
@@ -159,7 +161,9 @@ export function Chat({
         contentContainerStyle={styles.messages}
         data={messages}
         keyExtractor={(item) => item.id}
-        renderItem={({ item }) => <MessageBubble message={item} />}
+        renderItem={({ item }) => (
+          <MessageBubble message={item} streaming={streaming} streamKey={streamKey} />
+        )}
         ListEmptyComponent={<Empty text="输入一条消息开始对话。" />}
         onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: !streaming })}
       />
@@ -179,9 +183,7 @@ export function Chat({
 
       <View style={styles.composer}>
         {settingsOpen && (
-          <View
-            style={[styles.settingsDrawer, { backgroundColor: c.surface, borderColor: c.border }]}
-          >
+          <View style={[styles.settingsDrawer, { backgroundColor: c.surface }]}>
             <View style={styles.drawerHeader}>
               <Text style={[styles.drawerTitle, { color: c.text }]}>会话设置</Text>
               <Pressable onPress={() => setSettingsOpen(false)} accessibilityLabel="关闭会话设置">
@@ -226,7 +228,7 @@ export function Chat({
                 上下文 {contextUsage?.tokens ?? "—"}/{contextUsage?.contextWindow ?? "—"}
               </Text>
               <Pressable
-                style={[styles.compactButton, { borderColor: c.border }]}
+                style={[styles.compactButton, { backgroundColor: c.surface }]}
                 onPress={onCompact}
                 disabled={!connected || streaming || compacting}
                 accessibilityLabel="压缩上下文"
@@ -309,7 +311,7 @@ const styles = StyleSheet.create({
   headerStatus: { flexDirection: "row", alignItems: "center", gap: 7 },
   connectionStatus: { width: 20, height: 20, alignItems: "center", justifyContent: "center" },
   statusDot: { width: 9, height: 9, borderRadius: 5 },
-  contextBadge: { borderRadius: 12, paddingHorizontal: 8, paddingVertical: 4 },
+  contextBadge: { borderRadius: radii.pill, paddingHorizontal: 8, paddingVertical: 4 },
   contextBadgeText: { fontSize: 11, fontWeight: "700" },
   iconBtn: { width: 42, height: 42, alignItems: "center", justifyContent: "center" },
   list: { flex: 1 },
@@ -326,7 +328,7 @@ const styles = StyleSheet.create({
   },
   noticeText: { flex: 1, fontSize: 12, lineHeight: 17 },
   composer: { paddingHorizontal: 14, paddingTop: 8, paddingBottom: 12, gap: 9 },
-  settingsDrawer: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 18, padding: 14, gap: 9 },
+  settingsDrawer: { borderRadius: 18, padding: 14, gap: 9 },
   drawerHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   drawerTitle: { fontSize: 15, fontWeight: "700" },
   drawerLabel: { fontSize: 12, fontWeight: "600" },
@@ -339,8 +341,7 @@ const styles = StyleSheet.create({
   drawerUsage: { flex: 1, fontSize: 11 },
   chips: { gap: 7 },
   compactButton: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
+    borderRadius: radii.button,
     paddingHorizontal: 10,
     paddingVertical: 7,
   },

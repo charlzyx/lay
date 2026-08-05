@@ -1,7 +1,8 @@
 import { createMessageId } from "./id";
 import { parseHistory, reconcileHistory } from "./history";
 import { errorMessage, type InboundMessage, type OutboundMessage } from "./protocol";
-import type { StateUpdate } from "./state";
+import type { AppState, StateUpdate } from "./state";
+import type { Session } from "./types";
 
 export type TunnelCmd = { type: "send"; hostId: string; msg: OutboundMessage };
 export type InboundEffect = { updates: StateUpdate[]; tunnelCmds: TunnelCmd[] };
@@ -141,9 +142,11 @@ export function handleInbound(msg: InboundMessage, hostId: string): InboundEffec
       break;
     case "session.created":
     case "session.resumed":
+      updates.push((state) => upsertSessionInSlot(state, hostId, msg.session));
       send({ type: "session.attach", id: createMessageId(), sessionId: msg.session.id });
       break;
     case "session.attached":
+      updates.push((state) => upsertSessionInSlot(state, hostId, msg.session));
       updates.push((state) => ({
         ...state,
         hosts: {
@@ -279,4 +282,24 @@ export function handleInbound(msg: InboundMessage, hostId: string): InboundEffec
       break;
   }
   return { updates, tunnelCmds };
+}
+
+function upsertSessionInSlot(state: AppState, hostId: string, session: Session): AppState {
+  const current = state.hosts.slots[hostId] || {
+    projects: [],
+    sessions: [],
+    directory: "",
+    models: [],
+    defaultModel: "",
+  };
+  const sessions = [...current.sessions.filter((old) => old.id !== session.id), session].sort(
+    (a, b) => b.createdAt.localeCompare(a.createdAt),
+  );
+  return {
+    ...state,
+    hosts: {
+      ...state.hosts,
+      slots: { ...state.hosts.slots, [hostId]: { ...current, sessions } },
+    },
+  };
 }

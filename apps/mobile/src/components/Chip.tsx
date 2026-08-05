@@ -1,6 +1,5 @@
 import { Pressable, StyleSheet, Text } from "react-native";
-import { useColors } from "../theme";
-
+import { radii, useColors } from "../theme";
 export function Chip({
   active,
   label,
@@ -16,7 +15,6 @@ export function Chip({
       style={[
         styles.chip,
         {
-          borderColor: active ? c.accent : c.border,
           backgroundColor: active ? c.selected : c.surface,
         },
       ]}
@@ -28,5 +26,5 @@ export function Chip({
 }
 
 const styles = StyleSheet.create({
-  chip: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7 },
+  chip: { borderRadius: radii.chip, paddingHorizontal: 10, paddingVertical: 7 },
 });

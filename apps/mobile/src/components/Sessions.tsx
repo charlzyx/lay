@@ -1,9 +1,163 @@
-import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { ChevronDown } from "lucide-react-native";
+import { useRef, useState } from "react";
+import {
+  Dimensions,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  Pressable,
+  View,
+} from "react-native";
+import Animated from "react-native-reanimated";
 import type { Host, Project, Session } from "../domain/types";
-import { useColors } from "../theme";
-import { Chip } from "./Chip";
+import { radii, useColors } from "../theme";
 import { Empty } from "./Empty";
 import { SessionRow } from "./SessionRow";
+import { PageHeader } from "./PageHeader";
+
+function CascadeFilter({
+  deviceFilter,
+  projectFilter,
+  deviceOptions,
+  projectOptions,
+  onDeviceFilter,
+  onProjectFilter,
+}: {
+  deviceFilter: string;
+  projectFilter: string;
+  deviceOptions: { label: string; value: string }[];
+  projectOptions: { label: string; value: string }[];
+  onDeviceFilter: (v: string) => void;
+  onProjectFilter: (v: string) => void;
+}) {
+  const c = useColors();
+  const [open, setOpen] = useState(false);
+  const [menuUp, setMenuUp] = useState(false);
+  const [menuHeight, setMenuHeight] = useState(240);
+  const triggerRef = useRef<View>(null);
+  const selectedDevice =
+    deviceOptions.find((option) => option.value === deviceFilter)?.label || "全部设备";
+  const selectedProject =
+    projectOptions.find((option) => option.value === projectFilter)?.label || "全部项目";
+
+  const toggle = () => {
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    triggerRef.current?.measureInWindow((_x, y, _w, h) => {
+      const winH = Dimensions.get("window").height;
+      const below = winH - (y + h) - 12;
+      const above = y - 12;
+      const up = above > below;
+      const space = up ? above : below;
+      setMenuUp(Number.isFinite(space) && up);
+      setMenuHeight(Number.isFinite(space) ? Math.min(240, Math.max(120, space)) : 240);
+      setOpen(true);
+    });
+  };
+
+  return (
+    <View style={[styles.cascadeWrap, open && styles.cascadeOpen]}>
+      <Pressable
+        ref={triggerRef}
+        style={[styles.filterSummary, { backgroundColor: c.surface }]}
+        onPress={toggle}
+        accessibilityRole="button"
+        accessibilityLabel="筛选会话"
+      >
+        <View style={styles.filterSummaryCopy}>
+          <Text style={[styles.filterLabel, { color: c.muted }]}>筛选</Text>
+          <Text style={[styles.filterSummaryText, { color: c.text }]} numberOfLines={1}>
+            {`${selectedDevice} · ${selectedProject}`}
+          </Text>
+        </View>
+        <ChevronDown color={c.muted} size={18} />
+      </Pressable>
+      {open && (
+        <View
+          style={[
+            styles.cascadeMenu,
+            { borderColor: c.border, backgroundColor: c.surface },
+            menuUp ? styles.cascadeUp : styles.cascadeDown,
+          ]}
+        >
+          <View style={styles.cascadeCol}>
+            <Text style={[styles.cascadeHeader, { color: c.muted }]}>设备</Text>
+            <ScrollView
+              style={{ height: menuHeight }}
+              bounces={false}
+              nestedScrollEnabled
+              keyboardShouldPersistTaps="handled"
+            >
+              {deviceOptions.map((option) => (
+                <Pressable
+                  key={option.value}
+                  style={[
+                    styles.cascadeOption,
+                    option.value === deviceFilter && { backgroundColor: c.selected },
+                  ]}
+                  onPress={() => {
+                    onDeviceFilter(option.value);
+                    onProjectFilter("");
+                  }}
+                  accessibilityState={{ checked: option.value === deviceFilter }}
+                >
+                  <Text
+                    style={{
+                      color: option.value === deviceFilter ? c.accent : c.text,
+                      fontWeight: option.value === deviceFilter ? "700" : "400",
+                    }}
+                    numberOfLines={1}
+                  >
+                    {option.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          </View>
+          <View
+            style={[styles.cascadeCol, styles.cascadeColProject, { borderLeftColor: c.border }]}
+          >
+            <Text style={[styles.cascadeHeader, { color: c.muted }]}>项目</Text>
+            <ScrollView
+              style={{ height: menuHeight }}
+              bounces={false}
+              nestedScrollEnabled
+              keyboardShouldPersistTaps="handled"
+            >
+              {projectOptions.map((option) => (
+                <Pressable
+                  key={option.value}
+                  style={[
+                    styles.cascadeOption,
+                    option.value === projectFilter && { backgroundColor: c.selected },
+                  ]}
+                  onPress={() => {
+                    onProjectFilter(option.value);
+                    setOpen(false);
+                  }}
+                  accessibilityState={{ checked: option.value === projectFilter }}
+                >
+                  <Text
+                    style={{
+                      color: option.value === projectFilter ? c.accent : c.text,
+                      fontWeight: option.value === projectFilter ? "700" : "400",
+                    }}
+                    numberOfLines={1}
+                  >
+                    {option.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          </View>
+        </View>
+      )}
+    </View>
+  );
+}
 
 export function Sessions({
   hosts,
@@ -17,6 +171,8 @@ export function Sessions({
   onArchive,
   onUnarchive,
   onStop,
+  refreshing,
+  onRefresh,
 }: {
   hosts: Host[];
   projects: Project[];
@@ -29,6 +185,8 @@ export function Sessions({
   onArchive: (s: Session) => void;
   onUnarchive: (s: Session) => void;
   onStop: (s: Session) => void;
+  refreshing?: boolean;
+  onRefresh?: () => void;
 }) {
   const c = useColors();
   const deviceProjects = projects.filter(
@@ -41,102 +199,78 @@ export function Sessions({
   );
   const shown = filtered.filter((session) => !session.archivedAt);
   const archived = filtered.filter((session) => session.archivedAt);
-  const recent = shown.slice(0, 3);
-  const earlier = shown.slice(3);
-
+  const deviceOptions = [
+    { label: "全部设备", value: "" },
+    ...hosts.map((host) => ({ label: host.displayName || host.hostname, value: host.id })),
+  ];
+  const projectOptions = [
+    { label: "全部项目", value: "" },
+    ...deviceProjects.map((project) => ({ label: project.name, value: project.id })),
+  ];
   return (
-    <ScrollView contentContainerStyle={styles.page}>
-      <Text style={[styles.filterLabel, { color: c.muted }]}>设备</Text>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.chips}
-      >
-        <Chip active={!deviceFilter} label="全部设备" onPress={() => onDeviceFilter("")} />
-        {hosts.map((host) => (
-          <Chip
-            key={host.id}
-            active={host.id === deviceFilter}
-            label={host.displayName || host.hostname}
-            onPress={() => onDeviceFilter(host.id)}
+    <Animated.ScrollView
+      contentContainerStyle={styles.scroll}
+      scrollEventThrottle={16}
+      stickyHeaderIndices={[0]}
+      refreshControl={
+        onRefresh ? (
+          <RefreshControl
+            refreshing={Boolean(refreshing)}
+            onRefresh={onRefresh}
+            tintColor={c.accent}
+            colors={[c.accent]}
           />
-        ))}
-      </ScrollView>
-      <Text style={[styles.filterLabel, { color: c.muted }]}>项目</Text>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.chips}
-      >
-        <Chip active={!projectFilter} label="全部项目" onPress={() => onProjectFilter("")} />
-        {deviceProjects.map((project) => (
-          <Chip
-            key={project.id}
-            active={project.id === projectFilter}
-            label={project.name}
-            onPress={() => onProjectFilter(project.id)}
-          />
-        ))}
-      </ScrollView>
+        ) : undefined
+      }
+    >
+      <PageHeader
+        title="会话"
+        subtitle="查看运行中的工作和历史记录。"
+        value={shown.length}
+        label="当前结果"
+      />
+      <View style={styles.page}>
+        <CascadeFilter
+          deviceFilter={deviceFilter}
+          projectFilter={projectFilter}
+          deviceOptions={deviceOptions}
+          projectOptions={projectOptions}
+          onDeviceFilter={onDeviceFilter}
+          onProjectFilter={onProjectFilter}
+        />
 
-      {shown.length === 0 ? (
-        <Empty text="暂无会话，在项目页创建。" />
-      ) : (
-        <>
-          <View style={styles.section}>
-            <Text style={[styles.sectionTitle, { color: c.text }]}>最近会话</Text>
-            <Text style={[styles.sectionHint, { color: c.muted }]}>最近创建的 3 个会话</Text>
+        {shown.length === 0 ? (
+          <Empty text="暂无符合条件的会话。" />
+        ) : (
+          <View style={[styles.listCard, { backgroundColor: c.surface }]}>
+            {shown.map((session) => (
+              <SessionRow
+                key={session.id}
+                session={session}
+                last={session.id === shown[shown.length - 1]?.id}
+                projectName={
+                  projects.find(
+                    (project) =>
+                      project.id === session.projectId && project.hostId === session.hostId,
+                  )?.name || session.directory
+                }
+                onOpen={onOpen}
+                onArchive={onArchive}
+                onStop={onStop}
+              />
+            ))}
           </View>
-          {recent.map((session) => (
-            <SessionRow
-              key={session.id}
-              session={session}
-              projectName={
-                projects.find(
-                  (project) =>
-                    project.id === session.projectId && project.hostId === session.hostId,
-                )?.name || session.directory
-              }
-              onOpen={onOpen}
-              onArchive={onArchive}
-              onStop={onStop}
-            />
-          ))}
-          {earlier.length > 0 && (
-            <>
-              <View style={styles.section}>
-                <Text style={[styles.sectionTitle, { color: c.text }]}>更早会话</Text>
-                <Text style={[styles.sectionHint, { color: c.muted }]}>按创建时间倒序</Text>
-              </View>
-              {earlier.map((session) => (
-                <SessionRow
-                  key={session.id}
-                  session={session}
-                  projectName={
-                    projects.find(
-                      (project) =>
-                        project.id === session.projectId && project.hostId === session.hostId,
-                    )?.name || session.directory
-                  }
-                  onOpen={onOpen}
-                  onArchive={onArchive}
-                  onStop={onStop}
-                />
-              ))}
-            </>
-          )}
-          {archived.length > 0 && (
-            <>
-              <View style={styles.section}>
-                <Text style={[styles.sectionTitle, { color: c.text }]}>已归档</Text>
-                <Text style={[styles.sectionHint, { color: c.muted }]}>
-                  归档会话不会显示在最近会话中
-                </Text>
-              </View>
+        )}
+
+        {archived.length > 0 && (
+          <View style={styles.archivedSection}>
+            <Text style={[styles.sectionTitle, { color: c.text }]}>已归档</Text>
+            <View style={[styles.listCard, { backgroundColor: c.surface }]}>
               {archived.map((session) => (
                 <SessionRow
                   key={session.id}
                   session={session}
+                  last={session.id === archived[archived.length - 1]?.id}
                   projectName={
                     projects.find(
                       (project) =>
@@ -146,25 +280,54 @@ export function Sessions({
                   onUnarchive={onUnarchive}
                 />
               ))}
-            </>
-          )}
-        </>
-      )}
-    </ScrollView>
+            </View>
+          </View>
+        )}
+      </View>
+    </Animated.ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  page: { padding: 20, gap: 10 },
-  chips: { gap: 7, paddingBottom: 2 },
-  filterLabel: {
-    fontSize: 12,
-    fontWeight: "700",
-    letterSpacing: 0.4,
-    textTransform: "uppercase",
-    marginTop: 2,
+  scroll: { paddingBottom: 16 },
+  page: { paddingHorizontal: 20, paddingTop: 14, gap: 14 },
+  filterSummary: {
+    minHeight: 58,
+    borderRadius: radii.input,
+    paddingHorizontal: 14,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
   },
-  section: { marginTop: 12, gap: 2 },
-  sectionTitle: { fontSize: 17, fontWeight: "800" },
-  sectionHint: { fontSize: 13 },
+  filterSummaryCopy: { flex: 1, gap: 3 },
+  filterLabel: { fontSize: 12, fontWeight: "700" },
+  filterSummaryText: { fontSize: 14, fontWeight: "600" },
+  cascadeWrap: { position: "relative", zIndex: 2 },
+  cascadeOpen: { zIndex: 10 },
+  cascadeMenu: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    zIndex: 20,
+    flexDirection: "row",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radii.input,
+    overflow: "hidden",
+  },
+  cascadeDown: { top: "100%", marginTop: 6 },
+  cascadeUp: { bottom: "100%", marginBottom: 6 },
+  cascadeCol: { flex: 0.85, paddingTop: 6, paddingBottom: 4 },
+  cascadeColProject: { flex: 1.15, borderLeftWidth: StyleSheet.hairlineWidth },
+  cascadeHeader: {
+    fontSize: 11,
+    fontWeight: "800",
+    letterSpacing: 0.8,
+    paddingHorizontal: 12,
+    paddingBottom: 4,
+  },
+  cascadeOption: { minHeight: 40, paddingHorizontal: 12, justifyContent: "center" },
+  listCard: { borderRadius: 16, paddingHorizontal: 12 },
+  archivedSection: { gap: 8 },
+  sectionTitle: { fontSize: 16, fontWeight: "800" },
 });

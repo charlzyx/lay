@@ -1,8 +1,16 @@
 import * as ImagePicker from "expo-image-picker";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  AppState,
+  FlatList,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from "react-native";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { loadChatCache, saveChatCache } from "./src/chat-cache";
 import {
@@ -13,7 +21,6 @@ import {
   type AppUpdate,
 } from "./src/app-update";
 import { Chat } from "./src/components/Chat";
-import { Header } from "./src/components/Header";
 import { Login } from "./src/components/Login";
 import { Me } from "./src/components/Me";
 import { LoadingDots } from "./src/components/LoadingDots";
@@ -50,13 +57,14 @@ const MAX_IMAGE_DATA = 256 * 1024;
 const DEVICE_QA_TOKEN = process.env.EXPO_PUBLIC_LAY_DEVICE_QA_TOKEN || "";
 
 const pages: Array<{ page: Page; label: string }> = [
-  { page: "projects", label: "项目" },
+  { page: "projects", label: "工作台" },
   { page: "sessions", label: "会话" },
   { page: "me", label: "我的" },
 ];
 
 export default function App() {
   const { state, api: stateApi } = useAppState(DEFAULT_RELAY_URL);
+  const insets = useSafeAreaInsets();
   const { auth, relay, hosts, nav, conn, session, chat, ui } = state;
   const { width } = useWindowDimensions();
   const wide = width >= 820;
@@ -86,6 +94,7 @@ export default function App() {
   const hostsRef = useRef(hosts.list);
   const draftRef = useRef({ input: chat.input, imageCount: chat.images.length });
   const [sessionAttached, setSessionAttached] = useState(false);
+  const [refreshingSessions, setRefreshingSessions] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<AppUpdate | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   authRef.current = auth;
@@ -148,6 +157,13 @@ export default function App() {
       if (pendingPromptRef.current?.id === msg.id) pendingPromptRef.current = null;
       stateApi.notice("");
     }
+    if (msg.type === "bridge.process_exit") {
+      const active = activeSessionRef.current;
+      if (active && activeHostRef.current === hostId) {
+        syncedProjectKeyRef.current.delete(hostId);
+        tunnelRef.current?.send(hostId, { type: "projects.list", id: createMessageId() });
+      }
+    }
     const pendingSession = pendingSessionRef.current;
     const sessionToRestore =
       pendingSession?.hostId === hostId ? pendingSession.session : activeSessionRef.current;
@@ -200,6 +216,21 @@ export default function App() {
       }
     }
   }, []);
+
+  const refreshSessions = useCallback(() => {
+    for (const hostId of hosts.connectedIds) {
+      syncedProjectKeyRef.current.delete(hostId);
+      tunnelRef.current?.send(hostId, { type: "projects.list", id: createMessageId() });
+    }
+  }, [hosts.connectedIds]);
+
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onRefreshSessions = useCallback(() => {
+    setRefreshingSessions(true);
+    refreshSessions();
+    clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = setTimeout(() => setRefreshingSessions(false), 1200);
+  }, [refreshSessions]);
 
   const handleTunnelClose = useCallback((hostId: string, event: CloseEvent) => {
     setSessionAttached(false);
@@ -316,6 +347,12 @@ export default function App() {
     if (!sessionId || chat.messages.length === 0) return;
     saveChatCache(sessionId, chat.messages).catch(() => {});
   }, [chat.messages]);
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (next) => {
+      if (next === "active") onRefreshSessions();
+    });
+    return () => subscription.remove();
+  }, [onRefreshSessions]);
 
   const checkAppUpdate = useCallback(async () => {
     setCheckingUpdate(true);
@@ -438,6 +475,14 @@ export default function App() {
     stateApi.chatImages(next.slice(0, MAX_IMAGES));
   }, [chat.streaming]);
 
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2200);
+  }, []);
+
   const toggleBiometric = useCallback(async () => {
     const next = !auth.biometric;
     try {
@@ -446,15 +491,31 @@ export default function App() {
       stateApi.biometric(next);
     } catch {
       await saveBiometricLogin(auth.biometric);
-      stateApi.fail("无法更新指纹登录设置");
+      showToast("无法更新指纹登录设置");
     }
-  }, [auth.biometric, auth.token]);
+  }, [auth.biometric, auth.token, showToast]);
 
   const logout = useCallback(async () => {
     tunnel.closeAll();
     await clearSession();
     stateApi.logout();
   }, [tunnel]);
+
+  const renameHost = useCallback(
+    async (host: Host, displayName: string) => {
+      try {
+        await api(relay.url, `/v1/hosts/${encodeURIComponent(host.id)}`, {
+          method: "PATCH",
+          headers: { Authorization: `Bearer ${auth.token}` },
+          body: JSON.stringify({ displayName }),
+        });
+        await refreshHosts(auth.token);
+      } catch (error) {
+        stateApi.fail(error instanceof Error ? error.message : "设备重命名失败");
+      }
+    },
+    [auth.token, relay.url, refreshHosts],
+  );
 
   const pairDevice = useCallback(async () => {
     try {
@@ -712,13 +773,6 @@ export default function App() {
     );
   }
 
-  const subtitle =
-    nav.page === "projects"
-      ? "按设备查看项目与会话"
-      : nav.page === "sessions"
-        ? "最近会话与时间线"
-        : "账号、设备与偏好";
-
   const navItems = pages.map((item) => {
     const selected = nav.page === item.page;
     return (
@@ -748,7 +802,15 @@ export default function App() {
     </View>
   ) : (
     <View
-      style={[styles.bottomNav, { borderColor: colors.border, backgroundColor: colors.background }]}
+      style={[
+        styles.bottomNav,
+        {
+          borderColor: colors.border,
+          backgroundColor: colors.background,
+          height: 58 + insets.bottom,
+          paddingBottom: insets.bottom,
+        },
+      ]}
     >
       {navItems}
     </View>
@@ -764,6 +826,7 @@ export default function App() {
             connected={Boolean(activeHostRef.current && tunnel.isConnected(activeHostRef.current))}
             sessionAttached={sessionAttached}
             streaming={chat.streaming}
+            streamKey={chat.streamKey}
             directory={directoryRef.current}
             notice={conn.notice}
             messages={chat.messages}
@@ -792,29 +855,32 @@ export default function App() {
           />
         </SafeAreaView>
       ) : (
-        <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
+        <View style={[styles.safe, { backgroundColor: colors.background }]}>
           <StatusBar style={ui.theme === "dark" ? "light" : "dark"} />
           <View style={[styles.shell, !wide && styles.mobileShell]}>
-            <View style={styles.content}>
-              <Header
-                title={nav.page === "projects" ? "项目" : nav.page === "sessions" ? "会话" : "我的"}
-                subtitle={subtitle}
-              />
+            <View
+              style={[
+                styles.content,
+                !wide && styles.mobileContent,
+                !wide && { paddingBottom: 58 + insets.bottom },
+              ]}
+            >
               {conn.notice && (
-                <Text style={[styles.pageNotice, { color: colors.error }]}>{conn.notice}</Text>
+                <Text
+                  style={[styles.pageNotice, { color: colors.error, paddingTop: insets.top + 10 }]}
+                >
+                  {conn.notice}
+                </Text>
               )}
               {nav.page === "projects" && (
                 <Projects
                   hosts={hosts.list}
                   connectedIds={hosts.connectedIds}
                   projects={allProjects}
-                  sessions={allSessions}
                   name={session.projectName}
                   directory={session.projectDirectory}
-                  expanded={session.expandedProject}
                   onNameChange={stateApi.projectName}
                   onDirectoryChange={stateApi.projectDirectory}
-                  onExpand={stateApi.expandedProject}
                   onAdd={addProject}
                   onCreate={(projectId) => {
                     const project = allProjects.find((item) => item.id === projectId);
@@ -824,9 +890,11 @@ export default function App() {
                     }
                     createSession(project.id, project.hostId);
                   }}
-                  onOpen={(s) => openSession(s, s.hostId!)}
-                  onArchive={archiveSession}
-                  onStop={stopSession}
+                  onOpenSessions={(project) => {
+                    stateApi.deviceFilter(project.hostId);
+                    stateApi.projectFilter(project.id);
+                    stateApi.page("sessions");
+                  }}
                   creatingProjectId={session.creatingProjectId}
                   models={
                     hosts.slots[
@@ -854,6 +922,8 @@ export default function App() {
                   onArchive={archiveSession}
                   onUnarchive={unarchiveSession}
                   onStop={stopSession}
+                  refreshing={refreshingSessions}
+                  onRefresh={onRefreshSessions}
                 />
               )}
               {nav.page === "me" && (
@@ -877,12 +947,28 @@ export default function App() {
                   onBiometricToggle={toggleBiometric}
                   onLogout={logout}
                   onPair={pairDevice}
+                  onRenameHost={renameHost}
                 />
               )}
             </View>
             {!wide && navigation}
           </View>
-        </SafeAreaView>
+          {toast && (
+            <View
+              style={[
+                styles.toast,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                  bottom: 58 + insets.bottom + 24,
+                },
+              ]}
+              pointerEvents="none"
+            >
+              <Text style={[styles.toastText, { color: colors.error }]}>{toast}</Text>
+            </View>
+          )}
+        </View>
       )}
     </ColorContext.Provider>
   );
@@ -892,23 +978,37 @@ const styles = StyleSheet.create({
   safe: { flex: 1 },
   shell: { flex: 1, flexDirection: "row" },
   mobileShell: { flexDirection: "column", position: "relative" },
+  mobileContent: { paddingBottom: 72 },
   content: { flex: 1 },
   center: { flex: 1, justifyContent: "center", alignItems: "center" },
   sideNav: { width: 150, borderRightWidth: StyleSheet.hairlineWidth, padding: 12, gap: 8 },
   bottomNav: {
     position: "absolute",
-    left: 20,
-    right: 20,
-    bottom: 14,
+    left: 0,
+    right: 0,
+    bottom: 0,
     height: 58,
     flexDirection: "row",
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 14,
-    overflow: "hidden",
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   brand: { fontSize: 21, fontWeight: "800", marginBottom: 18 },
   navItem: { flex: 1, minHeight: 54, alignItems: "center", justifyContent: "center" },
   navText: { fontSize: 14, fontWeight: "500" },
   navTextSelected: { fontWeight: "800" },
+  toast: {
+    position: "absolute",
+    alignSelf: "center",
+    maxWidth: "80%",
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    shadowColor: "#000",
+    shadowOpacity: 0.15,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  toastText: { fontSize: 13, fontWeight: "600" },
   pageNotice: { paddingHorizontal: 20, paddingTop: 10, fontSize: 13, lineHeight: 19 },
 });

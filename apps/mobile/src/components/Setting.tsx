@@ -7,16 +7,18 @@ export function Setting({
   value,
   onChange,
   icon,
+  last,
 }: {
   title: string;
   description: string;
   value: boolean;
   onChange: () => void;
   icon?: React.ReactNode;
+  last?: boolean;
 }) {
   const c = useColors();
   return (
-    <Pressable style={[styles.row, { borderBottomColor: c.border }]} onPress={onChange}>
+    <Pressable style={[styles.row, last && styles.lastRow]} onPress={onChange}>
       <View style={styles.flex}>
         <Text style={[styles.title, { color: c.text }]}>{title}</Text>
         <Text style={[styles.desc, { color: c.muted }]}>{description}</Text>
@@ -30,6 +32,7 @@ export function Setting({
           ios_backgroundColor={c.border}
         />
       )}
+      {!last && <View style={[styles.divider, { backgroundColor: c.border }]} />}
     </Pressable>
   );
 }
@@ -37,11 +40,19 @@ export function Setting({
 const styles = StyleSheet.create({
   row: {
     minHeight: 66,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 15,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 12,
+  },
+  lastRow: { paddingBottom: 0 },
+  divider: {
+    position: "absolute",
+    left: 15,
+    right: 0,
+    bottom: 0,
+    height: StyleSheet.hairlineWidth,
   },
   flex: { flex: 1 },
   title: { fontSize: 16, fontWeight: "700" },

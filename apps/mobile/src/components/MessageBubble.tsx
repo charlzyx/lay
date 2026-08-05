@@ -64,9 +64,18 @@ function ReasoningSection({ text }: { text: string }) {
   );
 }
 
-export const MessageBubble = memo(function MessageBubble({ message }: { message: ChatMessage }) {
+export const MessageBubble = memo(function MessageBubble({
+  message,
+  streaming,
+  streamKey,
+}: {
+  message: ChatMessage;
+  streaming: boolean;
+  streamKey: string;
+}) {
   const c = useColors();
   const { role, text: body, images, reasoning } = message;
+  const isCurrentStream = streaming && message.id === streamKey;
 
   if (role === "tool") return <ToolBubble text={body} />;
   if (role === "system")
@@ -104,9 +113,9 @@ export const MessageBubble = memo(function MessageBubble({ message }: { message:
           </>
         ) : body ? (
           <Markdown value={body} />
-        ) : (
+        ) : isCurrentStream ? (
           <LoadingDots label="Pi 正在思考" />
-        )}
+        ) : null}
       </View>
       {!isUser && body ? (
         <View style={styles.actions}>

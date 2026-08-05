@@ -1,6 +1,7 @@
 import { LinearGradient } from "expo-linear-gradient";
 import { Eye, EyeOff } from "lucide-react-native";
 import { useEffect, useState } from "react";
+import { radii } from "../theme";
 import {
   KeyboardAvoidingView,
   Platform,
@@ -57,7 +58,14 @@ export function Login({
             style={[styles.hero, { paddingTop: insets.top + 20 }]}
           >
             <Text style={styles.brand}>Lay</Text>
-            <Text style={styles.heroTitle}>你的 Agent，随时继续。</Text>
+            <Text
+              style={styles.heroTitle}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
+            >
+              你的 Agent，随时继续。
+            </Text>
           </LinearGradient>
 
           <View style={styles.sheet}>
@@ -148,7 +156,7 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: "#f8f7fd" },
   content: { flex: 1 },
   scroll: { flexGrow: 1 },
-  hero: { height: 240, paddingHorizontal: 30, paddingBottom: 28, justifyContent: "space-between" },
+  hero: { height: 240, paddingHorizontal: 30, paddingBottom: 48, justifyContent: "space-between" },
   brand: { color: "#fff", fontSize: 22, fontWeight: "700" },
   heroTitle: {
     color: "#fff",
@@ -176,7 +184,7 @@ const styles = StyleSheet.create({
     minHeight: 46,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: "rgba(63,43,143,0.13)",
-    borderRadius: 10,
+    borderRadius: radii.input,
     paddingHorizontal: 14,
     fontSize: 14,
     color: "#17132d",
@@ -185,14 +193,19 @@ const styles = StyleSheet.create({
     minHeight: 46,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: "rgba(63,43,143,0.13)",
-    borderRadius: 10,
+    borderRadius: radii.input,
     flexDirection: "row",
     alignItems: "center",
   },
   passwordInput: { flex: 1, minHeight: 46, paddingHorizontal: 14, fontSize: 14, color: "#17132d" },
   iconBtn: { width: 42, height: 42, alignItems: "center", justifyContent: "center" },
-  gradientBtn: { borderRadius: 24, overflow: "hidden", marginTop: 5 },
-  gradientFill: { minHeight: 46, borderRadius: 24, alignItems: "center", justifyContent: "center" },
+  gradientBtn: { borderRadius: radii.button, overflow: "hidden", marginTop: 5 },
+  gradientFill: {
+    minHeight: 46,
+    borderRadius: radii.button,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   btnText: { color: "#fff", fontWeight: "700" },
   unlockAlt: { alignSelf: "center", paddingVertical: 4, paddingHorizontal: 10 },
   unlockText: { fontSize: 13, fontWeight: "700", color: "#5630dc" },

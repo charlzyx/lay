@@ -16,6 +16,13 @@ export type Colors = {
   codeBackground: string;
 };
 
+export const radii = {
+  input: 10,
+  button: 12,
+  chip: 10,
+  pill: 999,
+} as const;
+
 const light: Colors = {
   background: "#fbfaff",
   surface: "#ffffff",
@@ -25,7 +32,7 @@ const light: Colors = {
   userBubble: "#eee9ff",
   selected: "#f0ebff",
   accent: "#5630dc",
-  success: "#4d39aa",
+  success: "#2f9e62",
   warning: "#9a5a11",
   warningBackground: "#fff8ec",
   error: "#b42363",
@@ -41,7 +48,7 @@ const dark: Colors = {
   userBubble: "#31255d",
   selected: "#2b2449",
   accent: "#a78bfa",
-  success: "#b7a5ff",
+  success: "#7bd99b",
   warning: "#f4bd65",
   warningBackground: "#302514",
   error: "#fb84ae",
@@ -54,4 +61,12 @@ export const ColorContext = createContext<Colors>(light);
 
 export function useColors(): Colors {
   return useContext(ColorContext);
+}
+
+export function alpha(hex: string, a: number): string {
+  const h = hex.replace("#", "");
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${a})`;
 }
