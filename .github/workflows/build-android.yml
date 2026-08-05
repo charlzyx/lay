@@ -35,15 +35,17 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
-      - uses: actions/setup-java@v4
+      - name: Install JavaScript dependencies
+        working-directory: ${{ github.workspace }}
+        run: pnpm install --frozen-lockfile
+      - name: Generate Android project
+        run: pnpm --filter @lay/mobile exec expo prebuild --platform android --no-install
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
           cache: gradle
       - uses: android-actions/setup-android@v3
-      - name: Install JavaScript dependencies
-        working-directory: ${{ github.workspace }}
-        run: pnpm install --frozen-lockfile
       - name: Typecheck
         run: npm run typecheck
       - name: Build debug APK
