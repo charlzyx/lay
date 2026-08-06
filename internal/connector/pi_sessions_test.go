@@ -16,7 +16,7 @@ func TestProjectStatePersists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager, err := newPiSessionManager("pi", "model", statePath)
+	manager, err := newPiSessionManager("pi", "model", statePath, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestProjectStatePersists(t *testing.T) {
 		t.Fatalf("state mode=%v err=%v", info.Mode().Perm(), err)
 	}
 
-	reloaded, err := newPiSessionManager("pi", "model", statePath)
+	reloaded, err := newPiSessionManager("pi", "model", statePath, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestProjectStatePersists(t *testing.T) {
 }
 
 func TestProjectDirectoryValidationAndRemoval(t *testing.T) {
-	manager, err := newPiSessionManager("pi", "model", filepath.Join(t.TempDir(), "state.json"))
+	manager, err := newPiSessionManager("pi", "model", filepath.Join(t.TempDir(), "state.json"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestProjectDirectoryValidationAndRemoval(t *testing.T) {
 
 func TestSessionMetadataPersistsAndCanResume(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.json")
-	manager, err := newPiSessionManager("pi", "model", statePath)
+	manager, err := newPiSessionManager("pi", "model", statePath, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestSessionMetadataPersistsAndCanResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager.start = func(_ context.Context, _, _, model, _, thinkingLevel string) (*piProcess, error) {
+	manager.start = func(_ context.Context, _, _, model, _, thinkingLevel, _ string) (*piProcess, error) {
 		if model != "anthropic/claude" || thinkingLevel != "high" {
 			t.Fatalf("model=%q thinkingLevel=%q", model, thinkingLevel)
 		}
@@ -101,7 +101,7 @@ func TestSessionMetadataPersistsAndCanResume(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	reloaded, err := newPiSessionManager("pi", "model", statePath)
+	reloaded, err := newPiSessionManager("pi", "model", statePath, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestSessionMetadataPersistsAndCanResume(t *testing.T) {
 }
 
 func TestSessionStopsAfterIdleTimeout(t *testing.T) {
-	manager, err := newPiSessionManager("pi", "model", filepath.Join(t.TempDir(), "state.json"))
+	manager, err := newPiSessionManager("pi", "model", filepath.Join(t.TempDir(), "state.json"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestSessionStopsAfterIdleTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager.idleTimeout = 20 * time.Millisecond
-	manager.start = func(_ context.Context, _, _, _, _, _ string) (*piProcess, error) {
+	manager.start = func(_ context.Context, _, _, _, _, _, _ string) (*piProcess, error) {
 		return startTestProcess(context.Background(), t.TempDir())
 	}
 	t.Setenv("LAY_PI_HELPER_MODE", "wait")
@@ -141,7 +141,7 @@ func TestSessionStopsAfterIdleTimeout(t *testing.T) {
 
 func TestSessionArchiveStopsAndPersists(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.json")
-	manager, err := newPiSessionManager("pi", "model", statePath)
+	manager, err := newPiSessionManager("pi", "model", statePath, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestSessionArchiveStopsAndPersists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager.start = func(_ context.Context, _, _, _, _, _ string) (*piProcess, error) {
+	manager.start = func(_ context.Context, _, _, _, _, _, _ string) (*piProcess, error) {
 		return startTestProcess(context.Background(), t.TempDir())
 	}
 	t.Setenv("LAY_PI_HELPER_MODE", "wait")
@@ -167,7 +167,7 @@ func TestSessionArchiveStopsAndPersists(t *testing.T) {
 	if _, err := manager.resumeSession(session.id); err == nil {
 		t.Fatal("archived session resumed")
 	}
-	reloaded, err := newPiSessionManager("pi", "model", statePath)
+	reloaded, err := newPiSessionManager("pi", "model", statePath, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestLoadVersionOneState(t *testing.T) {
 	if err := os.WriteFile(statePath, []byte(state), 0600); err != nil {
 		t.Fatal(err)
 	}
-	manager, err := newPiSessionManager("pi", "model", statePath)
+	manager, err := newPiSessionManager("pi", "model", statePath, "")
 	if err != nil {
 		t.Fatal(err)
 	}

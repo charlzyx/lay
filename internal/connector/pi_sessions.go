@@ -25,13 +25,14 @@ const (
 	maxRelayHistoryResponse     = 192 * 1024
 )
 
-type piProcessStarter func(context.Context, string, string, string, string, string) (*piProcess, error)
+type piProcessStarter func(context.Context, string, string, string, string, string, string) (*piProcess, error)
 
 type piSessionManager struct {
-	executable string
-	model      string
-	statePath  string
-	start      piProcessStarter
+	executable   string
+	model        string
+	statePath    string
+	instructions string
+	start        piProcessStarter
 
 	mu          sync.Mutex
 	projects    map[string]projectInfo
@@ -136,11 +137,12 @@ type persistedSessionRecord struct {
 	ExitCode      int    `json:"exitCode,omitempty"`
 }
 
-func newPiSessionManager(executable, model, statePath string) (*piSessionManager, error) {
+func newPiSessionManager(executable, model, statePath, instructions string) (*piSessionManager, error) {
 	manager := &piSessionManager{
 		executable:  executable,
 		model:       model,
 		statePath:   statePath,
+		instructions: instructions,
 		start:       startPiProcess,
 		projects:    make(map[string]projectInfo),
 		idleTimeout: managedPiSessionIdleTimeout,
@@ -352,7 +354,7 @@ func (m *piSessionManager) createSession(projectID, model, thinkingLevel string)
 		model = m.model
 	}
 	id := randomID()
-	process, err := m.start(context.Background(), m.executable, project.Directory, model, id, thinkingLevel)
+	process, err := m.start(context.Background(), m.executable, project.Directory, model, id, thinkingLevel, m.instructions)
 	if err != nil {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("start Pi: %w", err)
@@ -396,7 +398,7 @@ func (m *piSessionManager) resumeSession(id string) (*managedPiSession, error) {
 		m.mu.Unlock()
 		return session, nil
 	}
-	process, err := m.start(context.Background(), m.executable, session.directory, session.model, session.id, session.thinkingLevel)
+	process, err := m.start(context.Background(), m.executable, session.directory, session.model, session.id, session.thinkingLevel, "")
 	if err != nil {
 		session.mu.Unlock()
 		m.mu.Unlock()

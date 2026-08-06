@@ -88,6 +88,9 @@ export default function App() {
     images: PromptImage[];
     streamingBehavior?: "steer" | "followUp";
   } | null>(null);
+  const pendingFileReadsRef = useRef(
+    new Map<string, { resolve: (content: string) => void; reject: (error: Error) => void }>(),
+  );
   const pendingPromptTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncedProjectKeyRef = useRef(new Map<string, string>());
   const activeSessionRef = useRef<Session | null>(null);
@@ -116,6 +119,31 @@ export default function App() {
     clearTimeout(pendingPromptTimerRef.current);
   }, [stateApi]);
 
+  const fetchRemoteHtml = useCallback(
+    (path: string): Promise<string> => {
+      return new Promise((resolve, reject) => {
+        const hostId = activeHostRef.current;
+        if (!hostId || !tunnelRef.current?.isConnected(hostId)) {
+          reject(new Error("设备未连接，无法读取远程文件"));
+          return;
+        }
+        const id = createMessageId();
+        pendingFileReadsRef.current.set(id, { resolve, reject });
+        if (!tunnelRef.current.send(hostId, { type: "file.read", id, path })) {
+          pendingFileReadsRef.current.delete(id);
+          reject(new Error("文件读取请求发送失败"));
+          return;
+        }
+        setTimeout(() => {
+          if (pendingFileReadsRef.current.delete(id)) {
+            reject(new Error("读取远程文件超时"));
+          }
+        }, 15000);
+      });
+    },
+    [],
+  );
+
   const handleMessage = useCallback((hostId: string, msg: InboundMessage) => {
     if (__DEV__) {
       if (msg.type === "models.list.result") console.log(`[lay] models.list.result host=${hostId} models=${msg.models.length}`);
@@ -133,6 +161,22 @@ export default function App() {
         });
         if (!sent) clearPendingPrompt();
         return;
+      }
+      const errorId = (msg as { id?: unknown }).id;
+      if (typeof errorId === "string") {
+        const pending = pendingFileReadsRef.current.get(errorId);
+        if (pending) {
+          pendingFileReadsRef.current.delete(errorId);
+          const message = (msg as { message?: unknown }).message;
+          pending.reject(new Error(typeof message === "string" ? message : "文件读取失败"));
+        }
+      }
+    }
+    if (msg.type === "file.content") {
+      const pending = pendingFileReadsRef.current.get(msg.id);
+      if (pending) {
+        pendingFileReadsRef.current.delete(msg.id);
+        pending.resolve(msg.content);
       }
     }
     if (msg.type !== "tunnel.ready") {
@@ -1030,6 +1074,7 @@ export default function App() {
               tunnel.send(activeHostRef.current, { type: "abort", id: createMessageId() })
             }
             onInsertMessage={(message) => sendMessage("steer", message.text, message.id)}
+            onFetchRemote={fetchRemoteHtml}
             queuedSteering={chat.queuedSteering}
             queuedFollowUp={chat.queuedFollowUp}
             model={chat.model}

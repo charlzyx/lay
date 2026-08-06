@@ -4,6 +4,9 @@ import { useCallback, useMemo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import MarkdownBase, { Renderer, type MarkedStyles } from "react-native-marked";
 import { useColors } from "../theme";
+import { HtmlPreviewCard } from "./HtmlPreviewCard";
+import { MarkdownTable } from "./MarkdownTable";
+import { MermaidCodeBlock } from "./MermaidCodeBlock";
 
 function CodeBlock({ text, language }: { text: string; language?: string }) {
   const c = useColors();
@@ -24,7 +27,13 @@ function CodeBlock({ text, language }: { text: string; language?: string }) {
   );
 }
 
-export function Markdown({ value }: { value: string }) {
+export function Markdown({
+  value,
+  onFetchRemote,
+}: {
+  value: string;
+  onFetchRemote?: (path: string) => Promise<string>;
+}) {
   const c = useColors();
   const markedStyles = useMemo<MarkedStyles>(
     () => ({
@@ -61,7 +70,28 @@ export function Markdown({ value }: { value: string }) {
 
   const renderer = useMemo(() => {
     const r = new Renderer();
-    r.code = (text: string, language?: string) => <CodeBlock text={text} language={language} />;
+    r.code = (text: string, language?: string) => {
+      if (language === "mermaid") return <MermaidCodeBlock text={text} />;
+      const remoteMatch = /^html@(\S+)$/.exec(language || "");
+      if (language === "html" || remoteMatch) {
+        return (
+          <HtmlPreviewCard
+            text={text}
+            remotePath={remoteMatch?.[1]}
+            onFetchRemote={onFetchRemote}
+          />
+        );
+      }
+      return <CodeBlock text={text} language={language} />;
+    };
+    r.table = (header, rows, tableStyle, rowStyle, cellStyle) => (
+      <MarkdownTable
+        header={header}
+        rows={rows}
+        rowStyle={rowStyle}
+        cellStyle={cellStyle}
+      />
+    );
     return r;
   }, []);
 

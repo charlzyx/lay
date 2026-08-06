@@ -30,7 +30,8 @@ export type OutboundMessage =
   | { type: "get_session_stats"; id: string }
   | { type: "set_model"; id: string; provider: string; modelId: string }
   | { type: "set_thinking_level"; id: string; level: ThinkingLevel }
-  | { type: "compact"; id: string };
+  | { type: "compact"; id: string }
+  | { type: "file.read"; id: string; path: string };
 
 export type PiState = { model?: ModelOption; thinkingLevel?: ThinkingLevel };
 export type PiResponseData = {
@@ -62,6 +63,7 @@ export type InboundMessage =
   | { type: "session.stopped"; sessionId: string; projectId: string }
   | { type: "session.deleted"; sessionId: string }
   | { type: "prompt.accepted"; id: string }
+  | { type: "file.content"; id: string; path: string; content: string }
   | { type: "agent_start" }
   | { type: "agent_settled" }
   | { type: "queue_update"; steering?: unknown; followUp?: unknown }

@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"os"
 
 	"github.com/gorilla/websocket"
 )
@@ -17,6 +19,7 @@ type sessionCommand struct {
 	SessionID     string          `json:"sessionId,omitempty"`
 	Name          string          `json:"name,omitempty"`
 	Directory     string          `json:"directory,omitempty"`
+	Path          string          `json:"path,omitempty"`
 	Model         string          `json:"model,omitempty"`
 	ThinkingLevel string          `json:"thinkingLevel,omitempty"`
 }
@@ -71,6 +74,13 @@ func (c *Connector) runManagedPiTunnel(socket *clientSocket) {
 		switch command.Type {
 		case "projects.list":
 			_ = socket.json(map[string]any{"id": id, "type": "projects.list.result", "projects": c.piSessions.listProjects()})
+		case "file.read":
+			content, readErr := readRemoteTextFile(command.Path)
+			if readErr != nil {
+				writeBridgeError(socket, id, "FILE_READ_ERROR", readErr.Error())
+				continue
+			}
+			_ = socket.json(map[string]any{"id": id, "type": "file.content", "path": command.Path, "content": content})
 		case "models.list":
 			models, modelsErr := listPiModels(context.Background(), c.piSessions.executable)
 			if modelsErr != nil {
@@ -240,6 +250,10 @@ func parseSessionCommand(data []byte) (sessionCommand, error) {
 		if command.Directory == "" || command.ProjectID != "" || command.SessionID != "" || command.Model != "" || command.ThinkingLevel != "" {
 			return command, errors.New("directory is required")
 		}
+	case "file.read":
+		if command.Path == "" || len(command.Path) > 1024 || command.ProjectID != "" || command.SessionID != "" || command.Name != "" || command.Directory != "" || command.Model != "" || command.ThinkingLevel != "" {
+			return command, errors.New("path is required")
+		}
 	case "project.remove":
 		if command.ProjectID == "" || command.SessionID != "" || command.Name != "" || command.Directory != "" || command.Model != "" || command.ThinkingLevel != "" {
 			return command, errors.New("projectId is required")
@@ -277,6 +291,32 @@ func isPiCommand(commandType string) bool {
 	default:
 		return false
 	}
+}
+
+const fileReadMaxSize = 256 * 1024
+
+func readRemoteTextFile(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("cannot open file: %w", err)
+	}
+	if info.IsDir() {
+		return "", errors.New("path is a directory")
+	}
+	if info.Size() > fileReadMaxSize {
+		return "", fmt.Errorf("file too large (%d bytes)", info.Size())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("cannot read file: %w", err)
+	}
+	if len(data) > fileReadMaxSize {
+		return "", errors.New("file too large")
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return "", errors.New("not a text file")
+	}
+	return string(data), nil
 }
 
 func writeBridgeError(socket *clientSocket, id any, code, message string) {

@@ -110,6 +110,7 @@ export const MessageBubble = memo(function MessageBubble({
   queued,
   compact = false,
   onInsertMessage,
+  onFetchRemote,
 }: {
   message: ChatMessage;
   streaming: boolean;
@@ -117,6 +118,7 @@ export const MessageBubble = memo(function MessageBubble({
   queued?: "steer" | "followUp";
   compact?: boolean;
   onInsertMessage?: (message: ChatMessage) => void;
+  onFetchRemote?: (path: string) => Promise<string>;
 }) {
   const c = useColors();
   const { role, text: body, images, reasoning, toolCalls, toolResults } = message;
@@ -206,7 +208,7 @@ export const MessageBubble = memo(function MessageBubble({
             ) : null}
           </>
         ) : body ? (
-          <Markdown value={body} />
+          <Markdown value={body} onFetchRemote={onFetchRemote} />
         ) : null}
       </View>
       {!isUser && body && showCopy ? (

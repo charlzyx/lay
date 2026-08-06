@@ -27,7 +27,7 @@ import type {
   PromptImage,
   ThinkingLevel,
 } from "../domain/types";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { radii, useColors } from "../theme";
 import { Chip } from "./Chip";
 import { Empty } from "./Empty";
@@ -51,6 +51,7 @@ export function Chat({
   onSend,
   onStop,
   onInsertMessage,
+  onFetchRemote,
   queuedSteering,
   queuedFollowUp,
   model,
@@ -80,6 +81,7 @@ export function Chat({
   onSend: (behavior?: "steer" | "followUp") => void;
   onStop: () => void;
   onInsertMessage: (message: ChatMessage) => void;
+  onFetchRemote?: (path: string) => Promise<string>;
   queuedSteering: string[];
   queuedFollowUp: string[];
   model: ModelOption | null;
@@ -101,6 +103,18 @@ export function Chat({
       ? { color: c.warning, label: "正在连接会话" }
       : { color: c.muted, label: "连接已断开" };
   const [pulse] = useState(() => new Animated.Value(1));
+  const prevMessageCountRef = useRef(messages.length);
+  const didInitialScrollRef = useRef(false);
+
+  // 进入会话后首次有消息时，滚到底部展示最新消息（等布局完成）
+  useEffect(() => {
+    if (didInitialScrollRef.current || messages.length === 0) return;
+    didInitialScrollRef.current = true;
+    const timer = setTimeout(() => {
+      listRef.current?.scrollToEnd({ animated: false });
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [messages.length]);
 
   useEffect(() => {
     pulse.stopAnimation();
@@ -168,11 +182,13 @@ export function Chat({
         data={messages}
         keyExtractor={(item) => item.id}
         renderItem={({ item, index }) => {
-          const queued = queuedSteering.includes(item.text)
-            ? "steer"
-            : queuedFollowUp.includes(item.text)
-              ? "followUp"
-              : undefined;
+          const queued: "steer" | "followUp" | undefined = streaming
+            ? queuedSteering.includes(item.text)
+              ? "steer"
+              : queuedFollowUp.includes(item.text)
+                ? "followUp"
+                : undefined
+            : undefined;
           const prev = messages[index - 1];
           const compact = prev != null && prev.role === item.role;
           return (
@@ -183,6 +199,7 @@ export function Chat({
               queued={queued}
               compact={compact}
               onInsertMessage={onInsertMessage}
+              onFetchRemote={onFetchRemote}
             />
           );
         }}
@@ -193,7 +210,13 @@ export function Chat({
             <Empty text="输入一条消息开始对话。" />
           )
         }
-        onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: !streaming })}
+        onContentSizeChange={() => {
+          // 新消息追加或流式输出时滚到底，避免历史内容操作触发滚动
+          if (streaming || messages.length !== prevMessageCountRef.current) {
+            listRef.current?.scrollToEnd({ animated: !streaming });
+          }
+          prevMessageCountRef.current = messages.length;
+        }}
       />
 
       <View style={styles.composer}>
@@ -297,24 +320,29 @@ export function Chat({
             returnKeyType="send"
             onSubmitEditing={() => onSend("followUp")}
           />
-          {streaming ? (
+          <View style={styles.inputActions}>
+            {streaming && (
+              <Pressable
+                style={styles.stopBtn}
+                onPress={onStop}
+                hitSlop={6}
+                accessibilityLabel="停止生成"
+              >
+                <Square color={c.error} size={16} strokeWidth={2.4} />
+              </Pressable>
+            )}
             <Pressable
-              style={styles.sendBtn}
-              onPress={onStop}
-              hitSlop={6}
-              accessibilityLabel="停止生成"
-            >
-              <Square color={c.error} size={18} strokeWidth={2.4} />
-            </Pressable>
-          ) : (
-            <Pressable
-              style={[styles.sendBtn, { backgroundColor: c.accent }]}
+              style={[
+                styles.sendBtn,
+                { backgroundColor: c.accent },
+                !input.trim() && images.length === 0 && styles.sendBtnIdle,
+              ]}
               onPress={() => onSend("followUp")}
-              accessibilityLabel="发送消息"
+              accessibilityLabel={streaming ? "排队发送消息" : "发送消息"}
             >
               <SendHorizontal color="#fff" size={19} strokeWidth={2.1} />
             </Pressable>
-          )}
+          </View>
         </View>
       </View>
     </KeyboardAvoidingView>
@@ -399,4 +427,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  stopBtn: {
+    width: 38,
+    height: 44,
+    marginBottom: 4,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  inputActions: { flexDirection: "row", alignItems: "center", gap: 2 },
+  sendBtnIdle: { opacity: 0.45 },
 });

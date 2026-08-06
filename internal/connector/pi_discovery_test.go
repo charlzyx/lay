@@ -12,7 +12,7 @@ func TestDiscoverAndImportPiSessionForSpecifiedProject(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
 	projectDir := resolvedTempDir(t)
 	otherDir := resolvedTempDir(t)
-	manager, err := newPiSessionManager("pi", "model", filepath.Join(t.TempDir(), "state.json"))
+	manager, err := newPiSessionManager("pi", "model", filepath.Join(t.TempDir(), "state.json"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestImportRejectsSessionFromAnotherProject(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
 	projectDir := resolvedTempDir(t)
 	otherDir := resolvedTempDir(t)
-	manager, err := newPiSessionManager("pi", "model", filepath.Join(t.TempDir(), "state.json"))
+	manager, err := newPiSessionManager("pi", "model", filepath.Join(t.TempDir(), "state.json"), "")
 	if err != nil {
 		t.Fatal(err)
 	}

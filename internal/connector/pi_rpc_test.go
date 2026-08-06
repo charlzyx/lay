@@ -105,7 +105,7 @@ func TestLFJSONReaderLargeInvalidAndOverLimit(t *testing.T) {
 }
 
 func TestPiRPCArgsEnableAllToolsAndApproval(t *testing.T) {
-	joined := strings.Join(piRPCArgs("deepseek/deepseek-v4-flash", "session-one", "high"), " ")
+	joined := strings.Join(piRPCArgs("deepseek/deepseek-v4-flash", "session-one", "high", ""), " ")
 	for _, required := range []string{"--mode rpc", "--approve", "--model deepseek/deepseek-v4-flash", "--thinking high", "--session-id session-one"} {
 		if !strings.Contains(joined, required) {
 			t.Fatalf("missing %q in %q", required, joined)

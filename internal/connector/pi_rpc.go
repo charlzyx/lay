@@ -215,7 +215,7 @@ type piProcess struct {
 	closeOnce sync.Once
 }
 
-func piRPCArgs(model, sessionID, thinkingLevel string) []string {
+func piRPCArgs(model, sessionID, thinkingLevel, appendSystemPrompt string) []string {
 	args := []string{"--mode", "rpc", "--approve"}
 	if model != "" {
 		args = append(args, "--model", model)
@@ -226,11 +226,14 @@ func piRPCArgs(model, sessionID, thinkingLevel string) []string {
 	if sessionID != "" {
 		args = append(args, "--session-id", sessionID)
 	}
+	if appendSystemPrompt != "" {
+		args = append(args, "--append-system-prompt", appendSystemPrompt)
+	}
 	return args
 }
 
-func startPiProcess(ctx context.Context, executable, cwd, model, sessionID, thinkingLevel string) (*piProcess, error) {
-	cmd := exec.CommandContext(ctx, executable, piRPCArgs(model, sessionID, thinkingLevel)...)
+func startPiProcess(ctx context.Context, executable, cwd, model, sessionID, thinkingLevel, appendSystemPrompt string) (*piProcess, error) {
+	cmd := exec.CommandContext(ctx, executable, piRPCArgs(model, sessionID, thinkingLevel, appendSystemPrompt)...)
 	cmd.Dir = cwd
 	cmd.Env = piRuntimeEnv(os.Environ())
 	stdin, err := cmd.StdinPipe()
