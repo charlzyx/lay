@@ -20,6 +20,7 @@ const emptySlot = (): HostSlot => ({
   directory: "",
   models: [],
   defaultModel: "",
+  synced: false,
 });
 
 export function createInitialState(relayUrl: string): AppState {
@@ -54,6 +55,7 @@ export function createInitialState(relayUrl: string): AppState {
       streaming: false,
       compacting: false,
       streamKey: "",
+      loadingHistory: false,
       queuedSteering: [],
       queuedFollowUp: [],
       model: null,

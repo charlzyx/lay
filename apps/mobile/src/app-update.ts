@@ -1,7 +1,8 @@
 import * as Application from "expo-application";
+import * as Clipboard from "expo-clipboard";
 import * as FileSystem from "expo-file-system/legacy";
 import * as IntentLauncher from "expo-intent-launcher";
-import { Linking, Platform } from "react-native";
+import { Platform } from "react-native";
 
 export type AppUpdate = {
   version: string;
@@ -92,7 +93,9 @@ export async function installAppUpdate(update: AppUpdate): Promise<void> {
       flags: 1,
       type: "application/vnd.android.package-archive",
     });
-  } catch {
-    await Linking.openURL(update.url);
+  } catch (error) {
+    await Clipboard.setStringAsync(update.url);
+    const detail = error instanceof Error && error.message ? `：${error.message}` : "";
+    throw new Error(`未能直接安装，下载链接已复制到剪贴板${detail}`);
   }
 }

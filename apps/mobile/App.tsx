@@ -446,7 +446,10 @@ export default function App() {
 
   const installUpdate = useCallback(() => {
     if (!availableUpdate) return;
-    installAppUpdate(availableUpdate).catch(() => stateApi.notice("下载或安装更新失败"));
+    stateApi.notice("正在下载更新…");
+    installAppUpdate(availableUpdate).catch((error) => {
+      stateApi.notice(error instanceof Error ? error.message : "下载或安装更新失败");
+    });
   }, [availableUpdate]);
 
   useEffect(() => {
@@ -905,6 +908,9 @@ export default function App() {
 
   const colors = palettes[ui.theme];
 
+  // 任一已连接设备尚未完成首次 projects/sessions 同步时，列表页显示加载中
+  const listSyncing = hosts.connectedIds.some((id) => !hosts.slots[id]?.synced);
+
   // --- render ---
 
   const noticeToast = conn.notice ? (
@@ -1032,6 +1038,7 @@ export default function App() {
             thinkingLevels={chat.availableThinkingLevels}
             contextUsage={chat.contextUsage}
             compacting={chat.compacting}
+            loadingHistory={chat.loadingHistory}
             onSelectModel={selectChatModel}
             onSelectThinkingLevel={selectThinkingLevel}
             onCompact={compactContext}
@@ -1086,6 +1093,7 @@ export default function App() {
                   onCancelCreate={() => stateApi.creatingProject("")}
                   refreshing={refreshingProjects}
                   onRefresh={onRefreshProjects}
+                  syncing={listSyncing}
                 />
               )}
               {nav.page === "sessions" && (
@@ -1103,6 +1111,7 @@ export default function App() {
                   onStop={stopSession}
                   onDelete={deleteSession}
                   onRefresh={onRefreshSessions}
+                  syncing={listSyncing}
                 />
               )}
               {nav.page === "me" && (

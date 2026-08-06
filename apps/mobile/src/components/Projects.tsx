@@ -8,6 +8,7 @@ import { alpha, radii, useColors } from "../theme";
 import type { Host, ModelOption, Project, ThinkingLevel } from "../domain/types";
 import { BottomSheet } from "./BottomSheet";
 import { Empty } from "./Empty";
+import { LoadingDots } from "./LoadingDots";
 import { ActionButtons } from "./ActionButtons";
 import { PageHeader } from "./PageHeader";
 
@@ -121,6 +122,7 @@ export function Projects({
   onCancelCreate,
   refreshing,
   onRefresh,
+  syncing,
 }: {
   hosts: Host[];
   connectedIds: string[];
@@ -142,6 +144,7 @@ export function Projects({
   onCancelCreate: () => void;
   refreshing?: boolean;
   onRefresh?: () => void;
+  syncing?: boolean;
 }) {
   const c = useColors();
   const insets = useSafeAreaInsets();
@@ -185,7 +188,11 @@ export function Projects({
         />
         <View style={styles.page}>
           {projects.length === 0 ? (
-            <Empty text="暂无项目，先添加一个 Host 项目。" />
+            syncing ? (
+              <LoadingDots label="正在同步工作区…" />
+            ) : (
+              <Empty text="暂无项目，先添加一个 Host 项目。" />
+            )
           ) : (
             <View style={styles.groupList}>
               {groups.map(({ host, items }) => {
@@ -248,7 +255,7 @@ export function Projects({
                               <Pressable
                                 style={[
                                   styles.gridAction,
-                                  { backgroundColor: connected ? c.accent : c.selected },
+                                  { backgroundColor: connected ? alpha(c.accent, 0.14) : c.selected },
                                 ]}
                                 onPress={() => {
                                   if (creatingProjectId === project.id) {
@@ -262,7 +269,7 @@ export function Projects({
                                 hitSlop={6}
                                 accessibilityLabel={`新建${project.name}会话`}
                               >
-                                <Plus color={connected ? "#fff" : c.muted} size={15} />
+                                <Plus color={connected ? c.accent : c.muted} size={15} />
                               </Pressable>
                             </View>
                           </View>

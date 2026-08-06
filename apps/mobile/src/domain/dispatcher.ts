@@ -46,7 +46,11 @@ export function handleInbound(msg: InboundMessage, hostId: string): InboundEffec
         const messages = parseHistory(msg.data.messages);
         updates.push((state) => ({
           ...state,
-          chat: { ...state.chat, messages: reconcileHistory(state.chat.messages, messages) },
+          chat: {
+            ...state.chat,
+            messages: reconcileHistory(state.chat.messages, messages),
+            loadingHistory: false,
+          },
         }));
       } else if (msg.success && msg.data) {
         const data = msg.data;
@@ -95,29 +99,40 @@ export function handleInbound(msg: InboundMessage, hostId: string): InboundEffec
         if (msg.command === "compact") {
           updates.push((state) => ({ ...state, chat: { ...state.chat, compacting: false } }));
         }
+        if (msg.command === "get_messages") {
+          updates.push((state) => ({
+            ...state,
+            chat: { ...state.chat, loadingHistory: false },
+          }));
+        }
         fail(errorMessage(msg));
       }
       break;
     case "projects.list.result":
-      updates.push((state) => ({
-        ...state,
-        hosts: {
-          ...state.hosts,
-          slots: {
-            ...state.hosts.slots,
-            [hostId]: {
-              ...(state.hosts.slots[hostId] || {
-                projects: [],
-                sessions: [],
-                directory: "",
-                models: [],
-                defaultModel: "",
-              }),
-              projects: msg.projects,
+      updates.push((state) => {
+        const existing = state.hosts.slots[hostId];
+        return {
+          ...state,
+          hosts: {
+            ...state.hosts,
+            slots: {
+              ...state.hosts.slots,
+              [hostId]: {
+                ...(existing || {
+                  projects: [],
+                  sessions: [],
+                  directory: "",
+                  models: [],
+                  defaultModel: "",
+                  synced: false,
+                }),
+                projects: msg.projects,
+                synced: msg.projects.length === 0 ? true : existing?.synced ?? false,
+              },
             },
           },
-        },
-      }));
+        };
+      });
       break;
     case "project.added":
       updates.push((state) => upsertProjectInSlot(state, hostId, msg.project));
@@ -133,6 +148,7 @@ export function handleInbound(msg: InboundMessage, hostId: string): InboundEffec
           directory: "",
           models: [],
           defaultModel: "",
+          synced: false,
         };
         const sessions = [
           ...current.sessions.filter((old) => !msg.sessions.some((next) => next.id === old.id)),
@@ -142,7 +158,7 @@ export function handleInbound(msg: InboundMessage, hostId: string): InboundEffec
           ...state,
           hosts: {
             ...state.hosts,
-            slots: { ...state.hosts.slots, [hostId]: { ...current, sessions } },
+            slots: { ...state.hosts.slots, [hostId]: { ...current, sessions, synced: true } },
           },
         };
       });
@@ -178,6 +194,7 @@ export function handleInbound(msg: InboundMessage, hostId: string): InboundEffec
           streaming: false,
           compacting: false,
           streamKey: "",
+          loadingHistory: true,
           model: msg.session.model
             ? (state.hosts.slots[hostId]?.models.find(
                 (item) => `${item.provider}/${item.id}` === msg.session.model,

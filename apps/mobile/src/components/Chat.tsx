@@ -31,6 +31,7 @@ import { useEffect, useState } from "react";
 import { radii, useColors } from "../theme";
 import { Chip } from "./Chip";
 import { Empty } from "./Empty";
+import { LoadingDots } from "./LoadingDots";
 import { MessageBubble } from "./MessageBubble";
 
 export function Chat({
@@ -58,6 +59,7 @@ export function Chat({
   thinkingLevels,
   contextUsage,
   compacting,
+  loadingHistory,
   onSelectModel,
   onSelectThinkingLevel,
   onCompact,
@@ -86,6 +88,7 @@ export function Chat({
   thinkingLevels: ThinkingLevel[];
   contextUsage: ContextUsage | null;
   compacting: boolean;
+  loadingHistory: boolean;
   onSelectModel: (model: string) => void;
   onSelectThinkingLevel: (level: ThinkingLevel) => void;
   onCompact: () => void;
@@ -183,7 +186,13 @@ export function Chat({
             />
           );
         }}
-        ListEmptyComponent={<Empty text="输入一条消息开始对话。" />}
+        ListEmptyComponent={
+          loadingHistory ? (
+            <LoadingDots label="正在加载会话历史…" />
+          ) : (
+            <Empty text="输入一条消息开始对话。" />
+          )
+        }
         onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: !streaming })}
       />
 

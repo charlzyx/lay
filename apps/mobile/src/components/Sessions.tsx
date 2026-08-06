@@ -6,6 +6,7 @@ import type { Host, Project, Session } from "../domain/types";
 import { useColors } from "../theme";
 import { BottomSheet } from "./BottomSheet";
 import { Empty } from "./Empty";
+import { LoadingDots } from "./LoadingDots";
 import { PageHeader } from "./PageHeader";
 import { SessionRow } from "./SessionRow";
 
@@ -55,6 +56,7 @@ export function Sessions({
   onDelete,
   refreshing,
   onRefresh,
+  syncing,
 }: {
   hosts: Host[];
   projects: Project[];
@@ -70,6 +72,7 @@ export function Sessions({
   onDelete?: (s: Session) => void;
   refreshing?: boolean;
   onRefresh?: () => void;
+  syncing?: boolean;
 }) {
   const c = useColors();
   const [filterOpen, setFilterOpen] = useState(false);
@@ -142,11 +145,15 @@ export function Sessions({
             <Text style={[styles.filterSummaryText, { color: c.text }]} numberOfLines={1}>
               {`${selectedDevice} · ${selectedProject}`}
             </Text>
-            <ChevronRight color={c.muted} size={14} />
+            <ChevronRight color={c.muted} size={16} />
           </Pressable>
 
           {shown.length === 0 ? (
-            <Empty text="暂无符合条件的会话。" />
+            syncing ? (
+              <LoadingDots label="正在同步会话…" />
+            ) : (
+              <Empty text="暂无符合条件的会话。" />
+            )
           ) : (
             <>
               {running.length > 0 && (
@@ -288,7 +295,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 7,
   },
-  filterSummaryText: { flex: 1, fontSize: 15, fontWeight: "700" },
+  filterSummaryText: { flex: 1, fontSize: 16, fontWeight: "700" },
   listCard: { borderRadius: 16, paddingHorizontal: 12 },
   section: { gap: 8 },
   sectionHeading: {

@@ -18,6 +18,7 @@ export type HostSlot = {
   directory: string;
   models: ModelOption[];
   defaultModel: ModelRef;
+  synced: boolean;
 };
 
 export type AppState = {
@@ -65,6 +66,7 @@ export type AppState = {
     streaming: boolean;
     compacting: boolean;
     streamKey: string;
+    loadingHistory: boolean;
     queuedSteering: string[];
     queuedFollowUp: string[];
     model: ModelOption | null;
