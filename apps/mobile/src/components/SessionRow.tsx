@@ -1,7 +1,8 @@
 import { Archive, RotateCcw, Square, Trash2 } from "lucide-react-native";
-import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
+import { useEffect, useRef } from "react";
+import { Alert, Animated, Pressable, StyleSheet, Text, View } from "react-native";
 import type { Session } from "../domain/types";
-import { useColors } from "../theme";
+import { alpha, useColors } from "../theme";
 
 export function SessionRow({
   session,
@@ -25,20 +26,38 @@ export function SessionRow({
   const c = useColors();
   const archived = Boolean(session.archivedAt);
   const shortId = session.id.slice(0, 7);
-  const title = projectName ? `${projectName} · #${shortId}` : `会话 #${shortId}`;
+  const count = session.messageCount != null ? `${session.messageCount} 条` : "";
+  const title =
+    [projectName, count, session.title].filter(Boolean).join(" · ") || `会话 #${shortId}`;
   const status = archived
     ? { text: "已归档", color: c.muted }
     : session.running
-      ? session.attached
-        ? { text: "使用中", color: c.success }
-        : { text: "运行中", color: c.success }
+      ? { text: "", color: c.success }
       : { text: "已停止", color: c.muted };
+
+  const pulse = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    if (archived || !session.running) {
+      pulse.setValue(1);
+      return;
+    }
+    const animation = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 0.3, duration: 800, useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 1, duration: 800, useNativeDriver: true }),
+      ]),
+    );
+    animation.start();
+    return () => animation.stop();
+  }, [archived, pulse, session.running]);
+
   return (
     <View style={[styles.row, { borderBottomColor: c.border }, last && styles.lastRow]}>
-      <View
-        style={[styles.statusDot, { backgroundColor: status.color }]}
-        accessibilityLabel={status.text}
-      />
+      {session.running && !archived ? (
+        <Animated.View style={[styles.statusDot, { backgroundColor: c.success, opacity: pulse }]} />
+      ) : (
+        <View style={[styles.statusDot, { backgroundColor: c.muted }]} />
+      )}
       <Pressable
         style={styles.main}
         onPress={onOpen ? () => onOpen(session) : undefined}
@@ -48,10 +67,11 @@ export function SessionRow({
         <Text style={[styles.title, { color: c.text }]} numberOfLines={1}>
           {title}
         </Text>
-        <Text style={[styles.subtitle, { color: status.color }]} numberOfLines={1}>
-          {status.text}
-          {session.model ? ` · ${session.model}` : ""}
-        </Text>
+        {status.text ? (
+          <Text style={[styles.subtitle, { color: status.color }]} numberOfLines={1}>
+            {status.text}
+          </Text>
+        ) : null}
       </Pressable>
       {archived ? (
         <View style={styles.actions}>
@@ -60,7 +80,7 @@ export function SessionRow({
             onPress={() => onUnarchive?.(session)}
             accessibilityLabel="取消归档会话"
           >
-            <RotateCcw color={c.accent} size={16} />
+            <RotateCcw color={c.accent} size={13} />
           </Pressable>
           <Pressable
             style={styles.action}
@@ -80,7 +100,7 @@ export function SessionRow({
             }}
             accessibilityLabel="删除会话"
           >
-            <Trash2 color={c.error} size={15} />
+            <Trash2 color={c.error} size={12} />
           </Pressable>
         </View>
       ) : (
@@ -91,7 +111,7 @@ export function SessionRow({
               onPress={() => onStop?.(session)}
               accessibilityLabel="停止会话"
             >
-              <Square color={c.error} size={15} strokeWidth={2} />
+              <Square color={alpha(c.error, 0.75)} size={12} strokeWidth={2.4} />
             </Pressable>
           )}
           <Pressable
@@ -99,7 +119,7 @@ export function SessionRow({
             onPress={() => onArchive?.(session)}
             accessibilityLabel="归档会话"
           >
-            <Archive color={c.muted} size={16} />
+            <Archive color={c.muted} size={13} />
           </Pressable>
         </View>
       )}
@@ -109,18 +129,18 @@ export function SessionRow({
 
 const styles = StyleSheet.create({
   row: {
-    minHeight: 48,
-    paddingVertical: 6,
+    minHeight: 42,
+    paddingVertical: 4,
     borderBottomWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
-    gap: 7,
+    gap: 8,
   },
   lastRow: { borderBottomWidth: 0 },
-  statusDot: { width: 6, height: 6, borderRadius: 3 },
+  statusDot: { width: 7, height: 7, borderRadius: 4 },
   main: { flex: 1, justifyContent: "center" },
   actions: { flexDirection: "row", alignItems: "center" },
-  action: { width: 34, height: 40, alignItems: "center", justifyContent: "center" },
+  action: { width: 28, height: 38, alignItems: "center", justifyContent: "center" },
   title: { fontSize: 14, lineHeight: 20, fontWeight: "700", flex: 1, textAlignVertical: "center" },
   subtitle: { fontSize: 12, marginTop: 1, flex: 1 },
 });

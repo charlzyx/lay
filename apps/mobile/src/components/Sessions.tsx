@@ -1,160 +1,41 @@
-import { ChevronDown, ChevronRight } from "lucide-react-native";
-import { useMemo, useRef, useState } from "react";
-import {
-  Dimensions,
-  Pressable,
-  RefreshControl,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { Check, ChevronRight, SlidersHorizontal } from "lucide-react-native";
+import { type ReactNode, useState } from "react";
+import { Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import Animated from "react-native-reanimated";
 import type { Host, Project, Session } from "../domain/types";
-import { radii, useColors } from "../theme";
+import { useColors } from "../theme";
+import { BottomSheet } from "./BottomSheet";
 import { Empty } from "./Empty";
-import { SessionRow } from "./SessionRow";
 import { PageHeader } from "./PageHeader";
+import { SessionRow } from "./SessionRow";
 
-function CascadeFilter({
-  deviceFilter,
-  projectFilter,
-  deviceOptions,
-  projectOptions,
-  onDeviceFilter,
-  onProjectFilter,
+function Section({
+  title,
+  expanded,
+  onToggle,
+  children,
 }: {
-  deviceFilter: string;
-  projectFilter: string;
-  deviceOptions: { label: string; value: string }[];
-  projectOptions: { label: string; value: string }[];
-  onDeviceFilter: (v: string) => void;
-  onProjectFilter: (v: string) => void;
+  title: string;
+  expanded: boolean;
+  onToggle: () => void;
+  children: ReactNode;
 }) {
   const c = useColors();
-  const [open, setOpen] = useState(false);
-  const [menuUp, setMenuUp] = useState(false);
-  const [menuHeight, setMenuHeight] = useState(240);
-  const triggerRef = useRef<View>(null);
-  const selectedDevice =
-    deviceOptions.find((option) => option.value === deviceFilter)?.label || "全部设备";
-  const selectedProject =
-    projectOptions.find((option) => option.value === projectFilter)?.label || "全部项目";
-
-  const toggle = () => {
-    if (open) {
-      setOpen(false);
-      return;
-    }
-    triggerRef.current?.measureInWindow((_x, y, _w, h) => {
-      const winH = Dimensions.get("window").height;
-      const below = winH - (y + h) - 12;
-      const above = y - 12;
-      const up = above > below;
-      const space = up ? above : below;
-      setMenuUp(Number.isFinite(space) && up);
-      setMenuHeight(Number.isFinite(space) ? Math.min(240, Math.max(120, space)) : 240);
-      setOpen(true);
-    });
-  };
-
   return (
-    <View style={[styles.cascadeWrap, open && styles.cascadeOpen]}>
+    <View style={styles.section}>
       <Pressable
-        ref={triggerRef}
-        style={[styles.filterSummary, { backgroundColor: c.surface }]}
-        onPress={toggle}
-        accessibilityRole="button"
-        accessibilityLabel="筛选会话"
+        style={styles.sectionHeading}
+        onPress={onToggle}
+        accessibilityLabel={`展开或收起${title}`}
       >
-        <View style={styles.filterSummaryCopy}>
-          <Text style={[styles.filterLabel, { color: c.muted }]}>筛选</Text>
-          <Text style={[styles.filterSummaryText, { color: c.text }]} numberOfLines={1}>
-            {`${selectedDevice} · ${selectedProject}`}
-          </Text>
-        </View>
-        <ChevronDown color={c.muted} size={18} />
+        <Text style={[styles.sectionTitle, { color: c.text }]}>{title}</Text>
+        <ChevronRight
+          color={c.muted}
+          size={16}
+          style={expanded ? styles.chevronOpen : undefined}
+        />
       </Pressable>
-      {open && (
-        <View
-          style={[
-            styles.cascadeMenu,
-            { borderColor: c.border, backgroundColor: c.surface },
-            menuUp ? styles.cascadeUp : styles.cascadeDown,
-          ]}
-        >
-          <View style={styles.cascadeCol}>
-            <Text style={[styles.cascadeHeader, { color: c.muted }]}>设备</Text>
-            <ScrollView
-              style={{ height: menuHeight }}
-              bounces={false}
-              nestedScrollEnabled
-              keyboardShouldPersistTaps="handled"
-            >
-              {deviceOptions.map((option) => (
-                <Pressable
-                  key={option.value}
-                  style={[
-                    styles.cascadeOption,
-                    option.value === deviceFilter && { backgroundColor: c.selected },
-                  ]}
-                  onPress={() => {
-                    onDeviceFilter(option.value);
-                    onProjectFilter("");
-                  }}
-                  accessibilityState={{ checked: option.value === deviceFilter }}
-                >
-                  <Text
-                    style={{
-                      color: option.value === deviceFilter ? c.accent : c.text,
-                      fontWeight: option.value === deviceFilter ? "700" : "400",
-                    }}
-                    numberOfLines={1}
-                  >
-                    {option.label}
-                  </Text>
-                </Pressable>
-              ))}
-            </ScrollView>
-          </View>
-          <View
-            style={[styles.cascadeCol, styles.cascadeColProject, { borderLeftColor: c.border }]}
-          >
-            <Text style={[styles.cascadeHeader, { color: c.muted }]}>项目</Text>
-            <ScrollView
-              style={{ height: menuHeight }}
-              bounces={false}
-              nestedScrollEnabled
-              keyboardShouldPersistTaps="handled"
-            >
-              {projectOptions.map((option) => (
-                <Pressable
-                  key={option.value}
-                  style={[
-                    styles.cascadeOption,
-                    option.value === projectFilter && { backgroundColor: c.selected },
-                  ]}
-                  onPress={() => {
-                    onProjectFilter(option.value);
-                    setOpen(false);
-                  }}
-                  accessibilityState={{ checked: option.value === projectFilter }}
-                >
-                  <Text
-                    style={{
-                      color: option.value === projectFilter ? c.accent : c.text,
-                      fontWeight: option.value === projectFilter ? "700" : "400",
-                    }}
-                    numberOfLines={1}
-                  >
-                    {option.label}
-                  </Text>
-                </Pressable>
-              ))}
-            </ScrollView>
-          </View>
-        </View>
-      )}
+      {expanded ? children : null}
     </View>
   );
 }
@@ -191,6 +72,9 @@ export function Sessions({
   onRefresh?: () => void;
 }) {
   const c = useColors();
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [runningExpanded, setRunningExpanded] = useState(true);
+  const [stoppedExpanded, setStoppedExpanded] = useState(false);
   const [archivedExpanded, setArchivedExpanded] = useState(false);
 
   const deviceProjects = projects.filter(
@@ -203,11 +87,8 @@ export function Sessions({
   );
   const shown = filtered.filter((session) => !session.archivedAt);
   const archived = filtered.filter((session) => session.archivedAt);
-
-  const recent = useMemo(
-    () => [...sessions].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 5),
-    [sessions],
-  );
+  const running = shown.filter((session) => session.running);
+  const stopped = shown.filter((session) => !session.running);
 
   const projectName = (session: Session) =>
     projects.find(
@@ -222,104 +103,102 @@ export function Sessions({
     { label: "全部项目", value: "" },
     ...deviceProjects.map((project) => ({ label: project.name, value: project.id })),
   ];
+  const selectedDevice =
+    deviceOptions.find((option) => option.value === deviceFilter)?.label || "全部设备";
+  const selectedProject =
+    projectOptions.find((option) => option.value === projectFilter)?.label || "全部项目";
 
   return (
-    <Animated.ScrollView
-      contentContainerStyle={styles.scroll}
-      scrollEventThrottle={16}
-      stickyHeaderIndices={[0]}
-      refreshControl={
-        onRefresh ? (
-          <RefreshControl
-            refreshing={Boolean(refreshing)}
-            onRefresh={onRefresh}
-            tintColor={c.accent}
-            colors={[c.accent]}
-          />
-        ) : undefined
-      }
-    >
-      <PageHeader
-        title="会话"
-        subtitle="查看运行中的工作和历史记录。"
-        value={shown.length}
-        label="当前结果"
-      />
-      {recent.length > 0 && (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.recentList}
-        >
-          {recent.map((session) => {
-            const archivedFlag = Boolean(session.archivedAt);
-            const statusColor = archivedFlag ? c.muted : session.running ? c.success : c.muted;
-            const statusText = archivedFlag ? "已归档" : session.running ? "运行中" : "已停止";
-            return (
-              <Pressable
-                key={session.id}
-                style={[styles.recentCard, { backgroundColor: c.surface }]}
-                onPress={() => onOpen(session)}
-                accessibilityLabel={`打开最近会话 ${projectName(session)}`}
-              >
-                <View style={[styles.recentDot, { backgroundColor: statusColor }]} />
-                <Text style={[styles.recentName, { color: c.text }]} numberOfLines={1}>
-                  {projectName(session)}
-                </Text>
-                <Text style={[styles.recentMeta, { color: c.muted }]} numberOfLines={1}>
-                  {statusText}
-                  {session.model ? ` · ${session.model}` : ""}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-      )}
-      <View style={styles.page}>
-        <CascadeFilter
-          deviceFilter={deviceFilter}
-          projectFilter={projectFilter}
-          deviceOptions={deviceOptions}
-          projectOptions={projectOptions}
-          onDeviceFilter={onDeviceFilter}
-          onProjectFilter={onProjectFilter}
+    <View style={styles.root}>
+      <Animated.ScrollView
+        contentContainerStyle={styles.scroll}
+        scrollEventThrottle={16}
+        stickyHeaderIndices={[0]}
+        refreshControl={
+          onRefresh ? (
+            <RefreshControl
+              refreshing={Boolean(refreshing)}
+              onRefresh={onRefresh}
+              tintColor={c.accent}
+              colors={[c.accent]}
+            />
+          ) : undefined
+        }
+      >
+        <PageHeader
+          title="会话"
+          subtitle="查看运行中的工作和历史记录。"
+          value={shown.length}
+          label="当前结果"
         />
+        <View style={styles.page}>
+          <Pressable
+            style={styles.filterSummary}
+            onPress={() => setFilterOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel="筛选会话"
+          >
+            <SlidersHorizontal color={c.muted} size={15} strokeWidth={2} />
+            <Text style={[styles.filterSummaryText, { color: c.text }]} numberOfLines={1}>
+              {`${selectedDevice} · ${selectedProject}`}
+            </Text>
+            <ChevronRight color={c.muted} size={14} />
+          </Pressable>
 
-        {shown.length === 0 ? (
-          <Empty text="暂无符合条件的会话。" />
-        ) : (
-          <View style={[styles.listCard, { backgroundColor: c.surface }]}>
-            {shown.map((session) => (
-              <SessionRow
-                key={session.id}
-                session={session}
-                last={session.id === shown[shown.length - 1]?.id}
-                projectName={projectName(session)}
-                onOpen={onOpen}
-                onArchive={onArchive}
-                onStop={onStop}
-              />
-            ))}
-          </View>
-        )}
+          {shown.length === 0 ? (
+            <Empty text="暂无符合条件的会话。" />
+          ) : (
+            <>
+              {running.length > 0 && (
+                <Section
+                  title={`运行中 · ${running.length}`}
+                  expanded={runningExpanded}
+                  onToggle={() => setRunningExpanded((v) => !v)}
+                >
+                  <View style={[styles.listCard, { backgroundColor: c.surface }]}>
+                    {running.map((session) => (
+                      <SessionRow
+                        key={session.id}
+                        session={session}
+                        last={session.id === running[running.length - 1]?.id}
+                        projectName={projectName(session)}
+                        onOpen={onOpen}
+                        onArchive={onArchive}
+                        onStop={onStop}
+                      />
+                    ))}
+                  </View>
+                </Section>
+              )}
+              {stopped.length > 0 && (
+                <Section
+                  title={`已停止 · ${stopped.length}`}
+                  expanded={stoppedExpanded}
+                  onToggle={() => setStoppedExpanded((v) => !v)}
+                >
+                  <View style={[styles.listCard, { backgroundColor: c.surface }]}>
+                    {stopped.map((session) => (
+                      <SessionRow
+                        key={session.id}
+                        session={session}
+                        last={session.id === stopped[stopped.length - 1]?.id}
+                        projectName={projectName(session)}
+                        onOpen={onOpen}
+                        onArchive={onArchive}
+                      />
+                    ))}
+                  </View>
+                </Section>
+              )}
+            </>
+          )}
 
-        {archived.length > 0 && (
-          <View style={styles.archivedSection}>
-            <Pressable
-              style={styles.archivedHeading}
-              onPress={() => setArchivedExpanded((v) => !v)}
-              accessibilityLabel="展开或收起已归档会话"
+          {archived.length > 0 && (
+            <Section
+              title={`已归档 · ${archived.length}`}
+              expanded={archivedExpanded}
+              onToggle={() => setArchivedExpanded((v) => !v)}
             >
-              <Text style={[styles.sectionTitle, { color: c.text }]}>
-                已归档 · {archived.length}
-              </Text>
-              <ChevronRight
-                color={c.muted}
-                size={16}
-                style={archivedExpanded ? styles.chevronOpen : undefined}
-              />
-            </Pressable>
-            {archivedExpanded && (
               <View style={[styles.listCard, { backgroundColor: c.surface }]}>
                 {archived.map((session) => (
                   <SessionRow
@@ -332,67 +211,87 @@ export function Sessions({
                   />
                 ))}
               </View>
-            )}
+            </Section>
+          )}
+        </View>
+      </Animated.ScrollView>
+
+      <BottomSheet visible={filterOpen} title="筛选会话" onClose={() => setFilterOpen(false)}>
+        <View style={styles.sheetColumns}>
+          <View style={styles.sheetColumn}>
+            <Text style={[styles.sheetLabel, { color: c.muted }]}>设备</Text>
+            {deviceOptions.map((option) => {
+              const selected = option.value === deviceFilter;
+              return (
+                <Pressable
+                  key={option.value}
+                  style={styles.sheetOption}
+                  onPress={() => {
+                    onDeviceFilter(option.value);
+                    onProjectFilter("");
+                  }}
+                  accessibilityState={{ selected }}
+                >
+                  <Text
+                    style={[
+                      styles.sheetOptionText,
+                      { color: selected ? c.accent : c.text },
+                      selected && styles.sheetOptionSelected,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {option.label}
+                  </Text>
+                  {selected ? <Check color={c.accent} size={16} strokeWidth={2.4} /> : null}
+                </Pressable>
+              );
+            })}
           </View>
-        )}
-      </View>
-    </Animated.ScrollView>
+          <View style={styles.sheetColumn}>
+            <Text style={[styles.sheetLabel, { color: c.muted }]}>项目</Text>
+            {projectOptions.map((option) => {
+              const selected = option.value === projectFilter;
+              return (
+                <Pressable
+                  key={option.value}
+                  style={styles.sheetOption}
+                  onPress={() => onProjectFilter(option.value)}
+                  accessibilityState={{ selected }}
+                >
+                  <Text
+                    style={[
+                      styles.sheetOptionText,
+                      { color: selected ? c.accent : c.text },
+                      selected && styles.sheetOptionSelected,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {option.label}
+                  </Text>
+                  {selected ? <Check color={c.accent} size={16} strokeWidth={2.4} /> : null}
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      </BottomSheet>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  scroll: { paddingBottom: 16 },
-  recentList: { paddingHorizontal: 20, paddingTop: 12, gap: 8 },
-  recentCard: {
-    width: 128,
-    borderRadius: radii.input,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    gap: 3,
-  },
-  recentDot: { width: 6, height: 6, borderRadius: 3 },
-  recentName: { fontSize: 13, fontWeight: "700" },
-  recentMeta: { fontSize: 11 },
+  root: { flex: 1 },
+  scroll: { paddingBottom: 92 },
   page: { paddingHorizontal: 20, paddingTop: 14, gap: 14 },
   filterSummary: {
-    minHeight: 58,
-    borderRadius: radii.input,
-    paddingHorizontal: 14,
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    gap: 12,
+    gap: 7,
   },
-  filterSummaryCopy: { flex: 1, gap: 3 },
-  filterLabel: { fontSize: 12, fontWeight: "700" },
-  filterSummaryText: { fontSize: 14, fontWeight: "600" },
-  cascadeWrap: { position: "relative", zIndex: 2 },
-  cascadeOpen: { zIndex: 10 },
-  cascadeMenu: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    zIndex: 20,
-    flexDirection: "row",
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radii.input,
-    overflow: "hidden",
-  },
-  cascadeDown: { top: "100%", marginTop: 6 },
-  cascadeUp: { bottom: "100%", marginBottom: 6 },
-  cascadeCol: { flex: 0.85, paddingTop: 6, paddingBottom: 4 },
-  cascadeColProject: { flex: 1.15, borderLeftWidth: StyleSheet.hairlineWidth },
-  cascadeHeader: {
-    fontSize: 11,
-    fontWeight: "800",
-    letterSpacing: 0.8,
-    paddingHorizontal: 12,
-    paddingBottom: 4,
-  },
-  cascadeOption: { minHeight: 40, paddingHorizontal: 12, justifyContent: "center" },
+  filterSummaryText: { flex: 1, fontSize: 15, fontWeight: "700" },
   listCard: { borderRadius: 16, paddingHorizontal: 12 },
-  archivedSection: { gap: 8 },
-  archivedHeading: {
+  section: { gap: 8 },
+  sectionHeading: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -400,4 +299,24 @@ const styles = StyleSheet.create({
   },
   chevronOpen: { transform: [{ rotate: "90deg" }] },
   sectionTitle: { fontSize: 16, fontWeight: "800" },
+  sheetColumns: { flexDirection: "row", paddingHorizontal: 20, paddingBottom: 8 },
+  sheetColumn: { flex: 1, gap: 2 },
+  sheetLabel: {
+    fontSize: 12,
+    fontWeight: "700",
+    letterSpacing: 0.5,
+    marginTop: 10,
+    marginBottom: 4,
+  },
+  sheetOption: {
+    minHeight: 46,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    gap: 8,
+  },
+  sheetOptionText: { fontSize: 15, flex: 1 },
+  sheetOptionSelected: { fontWeight: "700" },
 });

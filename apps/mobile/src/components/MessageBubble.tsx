@@ -1,6 +1,6 @@
 import * as Clipboard from "expo-clipboard";
 import { Check, ChevronRight, Clock, Copy, Zap } from "lucide-react-native";
-import { memo, useCallback, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import type { ChatMessage, ToolCall, ToolResult } from "../domain/types";
 import { useColors } from "../theme";
@@ -108,18 +108,30 @@ export const MessageBubble = memo(function MessageBubble({
   streaming,
   streamKey,
   queued,
+  compact = false,
   onInsertMessage,
 }: {
   message: ChatMessage;
   streaming: boolean;
   streamKey: string;
   queued?: "steer" | "followUp";
+  compact?: boolean;
   onInsertMessage?: (message: ChatMessage) => void;
 }) {
   const c = useColors();
   const { role, text: body, images, reasoning, toolCalls, toolResults } = message;
   const isCurrentStream = streaming && message.id === streamKey;
   const isQueued = Boolean(queued);
+  const [showCopy, setShowCopy] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+  }, []);
+  const revealCopy = useCallback(() => {
+    setShowCopy(true);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setShowCopy(false), 3000);
+  }, []);
   if (role === "tool") return <ToolBubble text={body} />;
   if (role === "system")
     return (
@@ -130,7 +142,14 @@ export const MessageBubble = memo(function MessageBubble({
 
   const isUser = role === "user";
   return (
-    <View style={[styles.bubbleWrap, isUser ? styles.userWrap : styles.assistantWrap]}>
+    <Pressable
+      style={[
+        styles.bubbleWrap,
+        compact && styles.bubbleWrapCompact,
+        isUser ? styles.userWrap : styles.assistantWrap,
+      ]}
+      onLongPress={!isUser && body ? revealCopy : undefined}
+    >
       <View
         style={[
           styles.bubble,
@@ -190,17 +209,18 @@ export const MessageBubble = memo(function MessageBubble({
           <Markdown value={body} />
         ) : null}
       </View>
-      {!isUser && body ? (
+      {!isUser && body && showCopy ? (
         <View style={styles.actions}>
           <CopyButton text={body} />
         </View>
       ) : null}
-    </View>
+    </Pressable>
   );
 });
 
 const styles = StyleSheet.create({
   bubbleWrap: { width: "100%", marginVertical: 4 },
+  bubbleWrapCompact: { marginVertical: 1 },
   userWrap: { alignItems: "flex-end", paddingLeft: 48 },
   assistantWrap: { alignItems: "stretch", paddingLeft: 4 },
   bubble: { paddingHorizontal: 12, paddingVertical: 9 },

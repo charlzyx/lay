@@ -164,18 +164,21 @@ export function Chat({
         contentContainerStyle={styles.messages}
         data={messages}
         keyExtractor={(item) => item.id}
-        renderItem={({ item }) => {
+        renderItem={({ item, index }) => {
           const queued = queuedSteering.includes(item.text)
             ? "steer"
             : queuedFollowUp.includes(item.text)
               ? "followUp"
               : undefined;
+          const prev = messages[index - 1];
+          const compact = prev != null && prev.role === item.role;
           return (
             <MessageBubble
               message={item}
               streaming={streaming}
               streamKey={streamKey}
               queued={queued}
+              compact={compact}
               onInsertMessage={onInsertMessage}
             />
           );
@@ -328,7 +331,7 @@ const styles = StyleSheet.create({
   contextBadgeText: { fontSize: 11, fontWeight: "700" },
   iconBtn: { width: 42, height: 42, alignItems: "center", justifyContent: "center" },
   list: { flex: 1 },
-  messages: { flexGrow: 1, paddingHorizontal: 14, paddingVertical: 18, gap: 8 },
+  messages: { flexGrow: 1, paddingHorizontal: 14, paddingVertical: 18 },
   composer: { paddingHorizontal: 14, paddingTop: 8, paddingBottom: 12, gap: 9 },
   settingsDrawer: { borderRadius: 18, padding: 14, gap: 9 },
   drawerHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },

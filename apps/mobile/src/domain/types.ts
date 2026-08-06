@@ -50,6 +50,8 @@ export type Session = {
   model?: ModelRef;
   thinkingLevel?: ThinkingLevel;
   archivedAt?: string;
+  messageCount?: number;
+  title?: string;
 };
 
 export type PromptImage = { uri: string; data: string; mimeType: string };

@@ -1,6 +1,8 @@
 package connector
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -84,6 +86,8 @@ type piSessionInfo struct {
 	Running       bool   `json:"running"`
 	Attached      bool   `json:"attached"`
 	ExitCode      int    `json:"exitCode,omitempty"`
+	MessageCount  int    `json:"messageCount"`
+	Title         string `json:"title,omitempty"`
 }
 
 func (s *managedPiSession) claimPrompt(id string) bool {
@@ -490,7 +494,70 @@ func (s *managedPiSession) info() piSessionInfo {
 	if !s.archivedAt.IsZero() {
 		archivedAt = s.archivedAt.UTC().Format(time.RFC3339)
 	}
-	return piSessionInfo{ID: s.id, ProjectID: s.projectID, Directory: s.directory, CreatedAt: s.createdAt.UTC().Format(time.RFC3339), Model: s.model, ThinkingLevel: s.thinkingLevel, ArchivedAt: archivedAt, Running: s.running, Attached: s.attached != nil, ExitCode: s.exitCode}
+	stats := readSessionStats(s.id)
+	return piSessionInfo{ID: s.id, ProjectID: s.projectID, Directory: s.directory, CreatedAt: s.createdAt.UTC().Format(time.RFC3339), Model: s.model, ThinkingLevel: s.thinkingLevel, ArchivedAt: archivedAt, Running: s.running, Attached: s.attached != nil, ExitCode: s.exitCode, MessageCount: stats.count, Title: stats.firstUser}
+}
+
+type sessionFileStats struct {
+	count     int
+	firstUser string
+}
+
+func readSessionStats(sessionID string) sessionFileStats {
+	var stats sessionFileStats
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return stats
+	}
+	matches, err := filepath.Glob(filepath.Join(home, ".pi", "agent", "sessions", "*", "*_"+sessionID+".jsonl"))
+	if err != nil || len(matches) == 0 {
+		return stats
+	}
+	data, err := os.ReadFile(matches[0])
+	if err != nil {
+		return stats
+	}
+	stats.count = bytes.Count(data, []byte(`"type":"message"`))
+	if stats.count == 0 {
+		stats.count = bytes.Count(data, []byte(`"type": "message"`))
+	}
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner.Buffer(make([]byte, 256*1024), 256*1024)
+	for scanner.Scan() {
+		if stats.firstUser != "" {
+			break
+		}
+		var line struct {
+			Type    string `json:"type"`
+			Message *struct {
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &line) != nil || line.Type != "message" || line.Message == nil || line.Message.Role != "user" {
+			continue
+		}
+		var parts []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(line.Message.Content, &parts) != nil {
+			continue
+		}
+		var text string
+		for _, part := range parts {
+			if part.Type == "text" {
+				text += part.Text
+			}
+		}
+		text = strings.Join(strings.Fields(text), " ")
+		runes := []rune(text)
+		if len(runes) > 40 {
+			text = string(runes[:40])
+		}
+		stats.firstUser = text
+	}
+	return stats
 }
 
 func (s *managedPiSession) readOutput(process *piProcess) {
