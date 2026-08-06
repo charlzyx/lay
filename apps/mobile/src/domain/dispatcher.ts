@@ -2,7 +2,7 @@ import { createMessageId } from "./id";
 import { parseHistory, reconcileHistory } from "./history";
 import { errorMessage, type InboundMessage, type OutboundMessage } from "./protocol";
 import type { AppState, StateUpdate } from "./state";
-import type { Session } from "./types";
+import type { Project, Session } from "./types";
 
 export type TunnelCmd = { type: "send"; hostId: string; msg: OutboundMessage };
 export type InboundEffect = { updates: StateUpdate[]; tunnelCmds: TunnelCmd[] };
@@ -117,6 +117,12 @@ export function handleInbound(msg: InboundMessage, hostId: string): InboundEffec
           },
         },
       }));
+      break;
+    case "project.added":
+      updates.push((state) => upsertProjectInSlot(state, hostId, msg.project));
+      break;
+    case "project.removed":
+      updates.push((state) => removeProjectFromSlot(state, hostId, msg.projectId));
       break;
     case "sessions.list.result":
       updates.push((state) => {
@@ -300,6 +306,41 @@ function upsertSessionInSlot(state: AppState, hostId: string, session: Session):
     hosts: {
       ...state.hosts,
       slots: { ...state.hosts.slots, [hostId]: { ...current, sessions } },
+    },
+  };
+}
+
+function upsertProjectInSlot(state: AppState, hostId: string, project: Project): AppState {
+  const current = state.hosts.slots[hostId] || {
+    projects: [],
+    sessions: [],
+    directory: "",
+    models: [],
+    defaultModel: "",
+  };
+  const projects = [...current.projects.filter((old) => old.id !== project.id), project].sort(
+    (a, b) => b.createdAt.localeCompare(a.createdAt),
+  );
+  return {
+    ...state,
+    hosts: {
+      ...state.hosts,
+      slots: { ...state.hosts.slots, [hostId]: { ...current, projects } },
+    },
+  };
+}
+
+function removeProjectFromSlot(state: AppState, hostId: string, projectId: string): AppState {
+  const current = state.hosts.slots[hostId];
+  if (!current) return state;
+  return {
+    ...state,
+    hosts: {
+      ...state.hosts,
+      slots: {
+        ...state.hosts.slots,
+        [hostId]: { ...current, projects: current.projects.filter((p) => p.id !== projectId) },
+      },
     },
   };
 }

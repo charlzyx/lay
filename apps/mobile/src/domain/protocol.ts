@@ -49,6 +49,8 @@ export type InboundMessage =
   | { type: "bridge.process_exit"; exitCode: unknown }
   | { type: "bridge.error"; message?: string; error?: string; code?: string; success?: boolean }
   | { type: "projects.list.result"; projects: Project[] }
+  | { type: "project.added"; project: Project }
+  | { type: "project.removed"; projectId: string }
   | { type: "sessions.list.result"; sessions: Session[] }
   | { type: "models.list.result"; models: ModelOption[]; defaultModel: ModelRef }
   | { type: "session.created"; session: Session }
