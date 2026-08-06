@@ -104,6 +104,7 @@ export function Projects({
   hosts,
   connectedIds,
   projects,
+  sessionCountByHost,
   name,
   directory,
   onNameChange,
@@ -124,6 +125,7 @@ export function Projects({
   hosts: Host[];
   connectedIds: string[];
   projects: (Project & { hostId: string })[];
+  sessionCountByHost: Record<string, number>;
   name: string;
   directory: string;
   onNameChange: (v: string) => void;
@@ -210,7 +212,7 @@ export function Projects({
                         </Text>
                       </View>
                       <View style={styles.hostMeta}>
-                        <Text style={[styles.hostCount, { color: c.muted }]}>{items.length} 个项目</Text>
+                        <Text style={[styles.hostCount, { color: c.muted }]}>{items.length} 个项目 · {sessionCountByHost[host.id] ?? 0} 会话</Text>
                         <ChevronRight
                           color={c.muted}
                           size={15}

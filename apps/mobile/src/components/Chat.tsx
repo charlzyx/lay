@@ -77,7 +77,7 @@ export function Chat({
   onRemoveImage: (uri: string) => void;
   onSend: (behavior?: "steer" | "followUp") => void;
   onStop: () => void;
-  onInsertMessage: (text: string) => void;
+  onInsertMessage: (message: ChatMessage) => void;
   queuedSteering: string[];
   queuedFollowUp: string[];
   model: ModelOption | null;
@@ -278,30 +278,31 @@ export function Chat({
             style={[styles.input, { color: c.text }]}
             value={input}
             onChangeText={onInputChange}
-            placeholder={streaming ? "正在回复，发送将排队" : "问点什么…"}
+            placeholder={streaming ? "回复中，发送排队" : "问点什么…"}
             placeholderTextColor={c.muted}
             multiline
             textAlignVertical="center"
             returnKeyType="send"
             onSubmitEditing={() => onSend("followUp")}
           />
-          {streaming && (
+          {streaming ? (
             <Pressable
-              style={styles.stopBtn}
+              style={styles.sendBtn}
               onPress={onStop}
               hitSlop={6}
               accessibilityLabel="停止生成"
             >
-              <Square color={c.error} size={16} strokeWidth={2.2} />
+              <Square color={c.error} size={18} strokeWidth={2.4} />
+            </Pressable>
+          ) : (
+            <Pressable
+              style={[styles.sendBtn, { backgroundColor: c.accent }]}
+              onPress={() => onSend("followUp")}
+              accessibilityLabel="发送消息"
+            >
+              <SendHorizontal color="#fff" size={19} strokeWidth={2.1} />
             </Pressable>
           )}
-          <Pressable
-            style={[styles.sendBtn, { backgroundColor: c.accent }]}
-            onPress={() => onSend("followUp")}
-            accessibilityLabel="发送消息"
-          >
-            <SendHorizontal color="#fff" size={19} strokeWidth={2.1} />
-          </Pressable>
         </View>
       </View>
     </KeyboardAvoidingView>
@@ -374,8 +375,8 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: 52,
     maxHeight: 132,
-    fontSize: 16,
-    lineHeight: 22,
+    fontSize: 14,
+    lineHeight: 20,
     paddingVertical: 13,
   },
   sendBtn: {
@@ -383,13 +384,6 @@ const styles = StyleSheet.create({
     height: 44,
     marginBottom: 4,
     borderRadius: 22,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  stopBtn: {
-    width: 36,
-    height: 36,
-    marginBottom: 4,
     alignItems: "center",
     justifyContent: "center",
   },

@@ -206,6 +206,7 @@ func (c *Connector) runManagedPiTunnel(socket *clientSocket) {
 				continue
 			}
 			if command.Type == "prompt" {
+				attached.releasePrompt(promptID)
 				_ = socket.json(map[string]any{"id": id, "type": "prompt.accepted"})
 			}
 		default:

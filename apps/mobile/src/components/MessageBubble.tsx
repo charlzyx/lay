@@ -114,7 +114,7 @@ export const MessageBubble = memo(function MessageBubble({
   streaming: boolean;
   streamKey: string;
   queued?: "steer" | "followUp";
-  onInsertMessage?: (text: string) => void;
+  onInsertMessage?: (message: ChatMessage) => void;
 }) {
   const c = useColors();
   const { role, text: body, images, reasoning, toolCalls, toolResults } = message;
@@ -141,13 +141,13 @@ export const MessageBubble = memo(function MessageBubble({
         {isUser && queued === "steer" && (
           <View style={styles.queuedTag}>
             <Zap color={c.warning} size={11} strokeWidth={2.2} />
-            <Text style={[styles.queuedTagText, { color: c.warning }]}>插入中</Text>
+            <Text style={[styles.queuedTagText, { color: c.warning }]}>插队中</Text>
           </View>
         )}
         {isUser && queued === "followUp" && (
           <Pressable
             style={styles.queuedTag}
-            onPress={() => onInsertMessage?.(body)}
+            onPress={() => onInsertMessage?.(message)}
             hitSlop={6}
             accessibilityLabel="点击插队"
           >

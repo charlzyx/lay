@@ -473,7 +473,7 @@ export default function App() {
   }, [relay.url, auth.username, auth.password, auth.biometric, refreshHosts]);
 
   const sendMessage = useCallback(
-    (streamingBehavior?: "steer" | "followUp", explicitText?: string) => {
+    (streamingBehavior?: "steer" | "followUp", explicitText?: string, existingId?: string) => {
       const body = (explicitText ?? chat.input).trim();
       const hostId = activeHostRef.current;
       if (!body && !chat.images.length) return;
@@ -487,7 +487,7 @@ export default function App() {
       }
 
       const message = body || "请查看附件图片。";
-      const id = createMessageId();
+      const id = existingId || createMessageId();
       const images = chat.images;
       pendingPromptRef.current = { hostId, id, message, images, streamingBehavior };
       clearTimeout(pendingPromptTimerRef.current);
@@ -498,15 +498,16 @@ export default function App() {
           stateApi.notice("上一条消息发送超时：设备未连接，请重试");
         }
       }, PROMPT_DELIVERY_TIMEOUT_MS);
-      stateApi.addMessage({
-        id,
-        role: "user",
-        text: message,
-        images: images.map((image) => image.uri),
-      });
+      if (!existingId) {
+        stateApi.addMessage({
+          id,
+          role: "user",
+          text: message,
+          images: images.map((image) => image.uri),
+        });
+      }
       stateApi.chatInput(explicitText ? chat.input : "");
       stateApi.chatImages(explicitText ? chat.images : []);
-
       if (tunnel.isConnected(hostId) && sessionAttached) {
         if (
           tunnel.send(hostId, {
@@ -894,6 +895,14 @@ export default function App() {
     return result;
   }, [hosts.slots]);
 
+  const sessionCountByHost = useMemo(() => {
+    const result: Record<string, number> = {};
+    for (const session of allSessions) {
+      if (session.hostId) result[session.hostId] = (result[session.hostId] || 0) + 1;
+    }
+    return result;
+  }, [allSessions]);
+
   const colors = palettes[ui.theme];
 
   // --- render ---
@@ -1014,7 +1023,7 @@ export default function App() {
             onStop={() =>
               tunnel.send(activeHostRef.current, { type: "abort", id: createMessageId() })
             }
-            onInsertMessage={(text) => sendMessage("steer", text)}
+            onInsertMessage={(message) => sendMessage("steer", message.text, message.id)}
             queuedSteering={chat.queuedSteering}
             queuedFollowUp={chat.queuedFollowUp}
             model={chat.model}
@@ -1044,6 +1053,7 @@ export default function App() {
                   hosts={hosts.list}
                   connectedIds={hosts.connectedIds}
                   projects={allProjects}
+                  sessionCountByHost={sessionCountByHost}
                   name={session.projectName}
                   directory={session.projectDirectory}
                   onNameChange={stateApi.projectName}
