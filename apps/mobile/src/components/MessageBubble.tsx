@@ -1,10 +1,9 @@
 import * as Clipboard from "expo-clipboard";
-import { Check, ChevronRight, Copy } from "lucide-react-native";
+import { Check, ChevronRight, Clock, Copy, Zap } from "lucide-react-native";
 import { memo, useCallback, useState } from "react";
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
-import type { ChatMessage } from "../domain/types";
+import type { ChatMessage, ToolCall, ToolResult } from "../domain/types";
 import { useColors } from "../theme";
-import { LoadingDots } from "./LoadingDots";
 import { Markdown } from "./Markdown";
 
 function CopyButton({ text }: { text: string }) {
@@ -16,13 +15,13 @@ function CopyButton({ text }: { text: string }) {
     setTimeout(() => setCopied(false), 1500);
   }, [text]);
   return (
-    <Pressable onPress={copy} hitSlop={8} style={styles.copyBtn}>
+    <Pressable onPress={copy} hitSlop={6} style={styles.copyBtn}>
       {copied ? (
-        <Check color={c.success} size={15} strokeWidth={2} />
+        <Check color={c.success} size={12} strokeWidth={2} />
       ) : (
-        <Copy color={c.muted} size={15} strokeWidth={1.8} />
+        <Copy color={c.muted} size={12} strokeWidth={1.8} />
       )}
-      <Text style={{ color: copied ? c.success : c.muted, fontSize: 12, fontWeight: "600" }}>
+      <Text style={{ color: copied ? c.success : c.muted, fontSize: 10, fontWeight: "600" }}>
         {copied ? "已复制" : "复制"}
       </Text>
     </Pressable>
@@ -64,19 +63,63 @@ function ReasoningSection({ text }: { text: string }) {
   );
 }
 
+function ToolCallSection({ call, result }: { call: ToolCall; result?: ToolResult }) {
+  const c = useColors();
+  const [expanded, setExpanded] = useState(false);
+  const isError = result?.isError === true;
+  const inputStr = JSON.stringify(call.input);
+  const preview = inputStr.length > 80 ? `${inputStr.slice(0, 80)}…` : inputStr;
+  return (
+    <View style={[styles.toolCallWrap, { borderColor: isError ? c.error : c.border }]}>
+      <Pressable style={styles.toolCallHeading} onPress={() => setExpanded((v) => !v)}>
+        <Text style={[styles.toolCallName, { color: isError ? c.error : c.success }]} numberOfLines={1}>
+          {call.toolName}
+        </Text>
+        {preview ? (
+          <Text style={[styles.toolCallPreview, { color: c.muted }]} numberOfLines={1}>
+            {preview}
+          </Text>
+        ) : null}
+        <ChevronRight
+          color={c.muted}
+          size={14}
+          strokeWidth={1.8}
+          style={expanded ? styles.chevronOpen : undefined}
+        />
+      </Pressable>
+      {expanded ? (
+        <View style={[styles.toolCallBody, { borderTopColor: isError ? c.error : c.border }]}>
+          <Text selectable style={[styles.toolCallJson, { color: c.muted }]}>
+            {JSON.stringify(call.input, null, 2)}
+          </Text>
+          {result ? (
+            <Text selectable style={[styles.toolCallResult, { color: isError ? c.error : c.muted }]}>
+              {result.text || (isError ? "（无输出）" : "（空结果）")}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 export const MessageBubble = memo(function MessageBubble({
   message,
   streaming,
   streamKey,
+  queued,
+  onInsertMessage,
 }: {
   message: ChatMessage;
   streaming: boolean;
   streamKey: string;
+  queued?: "steer" | "followUp";
+  onInsertMessage?: (text: string) => void;
 }) {
   const c = useColors();
-  const { role, text: body, images, reasoning } = message;
+  const { role, text: body, images, reasoning, toolCalls, toolResults } = message;
   const isCurrentStream = streaming && message.id === streamKey;
-
+  const isQueued = Boolean(queued);
   if (role === "tool") return <ToolBubble text={body} />;
   if (role === "system")
     return (
@@ -88,9 +131,41 @@ export const MessageBubble = memo(function MessageBubble({
   const isUser = role === "user";
   return (
     <View style={[styles.bubbleWrap, isUser ? styles.userWrap : styles.assistantWrap]}>
-      <View style={[styles.bubble, isUser ? styles.userBubble : styles.assistantBubble]}>
-        <Text style={[styles.roleLabel, { color: c.muted }]}>{isUser ? "你" : "Pi"}</Text>
-        {!isUser && reasoning ? <ReasoningSection text={reasoning} /> : null}
+      <View
+        style={[
+          styles.bubble,
+          isUser ? styles.userBubble : styles.assistantBubble,
+          isQueued && styles.queuedBubble,
+        ]}
+      >
+        {isUser && queued === "steer" && (
+          <View style={styles.queuedTag}>
+            <Zap color={c.warning} size={11} strokeWidth={2.2} />
+            <Text style={[styles.queuedTagText, { color: c.warning }]}>插入中</Text>
+          </View>
+        )}
+        {isUser && queued === "followUp" && (
+          <Pressable
+            style={styles.queuedTag}
+            onPress={() => onInsertMessage?.(body)}
+            hitSlop={6}
+            accessibilityLabel="点击插队"
+          >
+            <Clock color={c.muted} size={11} strokeWidth={2} />
+            <Text style={[styles.queuedTagText, { color: c.muted }]}>排队 · 点击插队</Text>
+          </Pressable>
+        )}
+        {!isUser && toolCalls?.length ? (
+          <View style={styles.toolCallList}>
+            {toolCalls.map((call) => (
+              <ToolCallSection
+                key={call.toolCallId}
+                call={call}
+                result={toolResults?.find((r) => r.toolCallId === call.toolCallId)}
+              />
+            ))}
+          </View>
+        ) : null}
         {isUser ? (
           <>
             {images?.length ? (
@@ -113,8 +188,6 @@ export const MessageBubble = memo(function MessageBubble({
           </>
         ) : body ? (
           <Markdown value={body} />
-        ) : isCurrentStream ? (
-          <LoadingDots label="Pi 正在思考" />
         ) : null}
       </View>
       {!isUser && body ? (
@@ -129,15 +202,23 @@ export const MessageBubble = memo(function MessageBubble({
 const styles = StyleSheet.create({
   bubbleWrap: { width: "100%", marginVertical: 4 },
   userWrap: { alignItems: "flex-end", paddingLeft: 48 },
-  assistantWrap: { alignItems: "stretch" },
+  assistantWrap: { alignItems: "stretch", paddingLeft: 4 },
   bubble: { paddingHorizontal: 12, paddingVertical: 9 },
   userBubble: { alignSelf: "flex-end", maxWidth: "88%", borderRadius: 10 },
   assistantBubble: { alignSelf: "stretch", width: "100%", borderRadius: 0 },
+  queuedBubble: { opacity: 0.45 },
+  queuedTag: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    alignSelf: "flex-end",
+    marginBottom: 2,
+  },
+  queuedTagText: { fontSize: 10, fontWeight: "700" },
   images: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 },
   image: { width: 92, height: 92, borderRadius: 4 },
-  roleLabel: { fontSize: 11, fontWeight: "600", marginBottom: 4, textTransform: "uppercase" },
   bodyText: { fontSize: 15, lineHeight: 23 },
-  actions: { flexDirection: "row", gap: 12, paddingHorizontal: 4, paddingTop: 2 },
+  actions: { flexDirection: "row", justifyContent: "flex-end", gap: 12, paddingRight: 4, paddingTop: 2 },
   copyBtn: { flexDirection: "row", alignItems: "center", gap: 5 },
   systemWrap: { alignItems: "center", paddingVertical: 6 },
   systemText: { fontSize: 12, fontStyle: "italic" },
@@ -149,6 +230,14 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   toolText: { fontSize: 12, fontFamily: "monospace" },
+  toolCallList: { gap: 6, marginBottom: 8 },
+  toolCallWrap: { borderWidth: 1, borderRadius: 8, overflow: "hidden" },
+  toolCallHeading: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, paddingVertical: 7 },
+  toolCallName: { fontFamily: "monospace", fontWeight: "600", fontSize: 12, flexShrink: 0, maxWidth: "38%" },
+  toolCallPreview: { flex: 1, fontSize: 11, fontFamily: "monospace" },
+  toolCallBody: { paddingHorizontal: 10, paddingVertical: 8, borderTopWidth: 1 },
+  toolCallJson: { fontSize: 11, fontFamily: "monospace", lineHeight: 16 },
+  toolCallResult: { fontSize: 12, fontFamily: "monospace", lineHeight: 17, marginTop: 6 },
   reasoningWrap: { paddingVertical: 7, marginBottom: 7, borderRadius: 8 },
   reasoningLabel: { fontSize: 12, fontWeight: "600" },
   reasoningHeading: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },

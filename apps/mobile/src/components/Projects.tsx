@@ -1,7 +1,7 @@
 import { LinearGradient } from "expo-linear-gradient";
-import { ArrowRight, ChevronDown, FolderOpen, Laptop, Plus } from "lucide-react-native";
-import { useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { ArrowRight, ChevronDown, ChevronRight, FolderOpen, Laptop, Plus } from "lucide-react-native";
+import { useMemo, useState } from "react";
+import { Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from "react-native";
 import Animated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { alpha, radii, useColors } from "../theme";
@@ -118,6 +118,8 @@ export function Projects({
   onSelectModel,
   onSelectThinkingLevel,
   onCancelCreate,
+  refreshing,
+  onRefresh,
 }: {
   hosts: Host[];
   connectedIds: string[];
@@ -136,16 +138,43 @@ export function Projects({
   onSelectModel: (model: string) => void;
   onSelectThinkingLevel: (level: ThinkingLevel) => void;
   onCancelCreate: () => void;
+  refreshing?: boolean;
+  onRefresh?: () => void;
 }) {
   const c = useColors();
   const insets = useSafeAreaInsets();
   const [addingProject, setAddingProject] = useState(false);
   const [addHostId, setAddHostId] = useState(connectedIds[0] || "");
   const [sessionDrawerOpen, setSessionDrawerOpen] = useState(false);
+  const [collapsedHosts, setCollapsedHosts] = useState<Record<string, boolean>>({});
   const connectedHosts = hosts.filter((host) => connectedIds.includes(host.id));
+  const groups = useMemo(() => {
+    const byHost = new Map<string, (Project & { hostId: string })[]>();
+    for (const project of projects) {
+      const list = byHost.get(project.hostId) || [];
+      list.push(project);
+      byHost.set(project.hostId, list);
+    }
+    return hosts
+      .map((host) => ({ host, items: byHost.get(host.id) || [] }))
+      .filter((group) => group.items.length > 0);
+  }, [projects, hosts]);
   return (
     <>
-      <Animated.ScrollView contentContainerStyle={styles.scroll} stickyHeaderIndices={[0]}>
+      <Animated.ScrollView
+        contentContainerStyle={styles.scroll}
+        stickyHeaderIndices={[0]}
+        refreshControl={
+          onRefresh ? (
+            <RefreshControl
+              refreshing={Boolean(refreshing)}
+              onRefresh={onRefresh}
+              tintColor={c.accent}
+              colors={[c.accent]}
+            />
+          ) : undefined
+        }
+      >
         <PageHeader
           title="你的工作区"
           subtitle="项目、会话和运行状态集中在这里。"
@@ -156,95 +185,88 @@ export function Projects({
           {projects.length === 0 ? (
             <Empty text="暂无项目，先添加一个 Host 项目。" />
           ) : (
-            <View style={styles.cardList}>
-              {projects.map((project) => {
-                const host = hosts.find((item) => item.id === project.hostId);
-                const connected = connectedIds.includes(project.hostId);
+            <View style={styles.groupList}>
+              {groups.map(({ host, items }) => {
+                const connected = connectedIds.includes(host.id);
+                const collapsed = Boolean(collapsedHosts[host.id]);
                 return (
-                  <View
-                    key={`${project.hostId}-${project.id}`}
-                    style={[styles.projectCard, { backgroundColor: c.surface }]}
-                  >
-                    <View style={styles.cardHeader}>
-                      <FolderOpen color={c.accent} size={20} />
-                      <View style={styles.cardTitleWrap}>
-                        <Text style={[styles.projectName, { color: c.text }]} numberOfLines={1}>
-                          {project.name}
-                        </Text>
-                        <Text
-                          style={[styles.projectDirectory, { color: c.muted }]}
-                          numberOfLines={1}
-                        >
-                          {project.directory}
-                        </Text>
-                      </View>
-                      <View style={styles.hostStatus}>
+                  <View key={host.id} style={styles.hostGroup}>
+                    <Pressable
+                      style={styles.hostHeader}
+                      onPress={() =>
+                        setCollapsedHosts((prev) => ({ ...prev, [host.id]: !collapsed }))
+                      }
+                      accessibilityLabel={`展开或收起${host.displayName || host.hostname}的项目`}
+                    >
+                      <View style={styles.hostIdentity}>
                         <View
                           style={[
                             styles.statusDot,
-                            { backgroundColor: connected ? c.success : c.muted },
+                            { backgroundColor: connected ? c.success : host.online ? c.warning : c.muted },
                           ]}
                         />
-                        <Text
-                          style={[styles.statusText, { color: connected ? c.success : c.muted }]}
-                        >
-                          {connected ? "在线" : host?.online ? "连接中" : "离线"}
+                        <Text style={[styles.hostName, { color: c.text }]} numberOfLines={1}>
+                          {host.displayName || host.hostname}
                         </Text>
                       </View>
-                    </View>
-
-                    <View style={styles.metaRow}>
-                      <View style={[styles.metaCard, { backgroundColor: c.background }]}>
-                        <Text style={[styles.metaValue, { color: c.text }]}>
-                          {project.sessionCount}
-                        </Text>
-                        <Text style={[styles.metaLabel, { color: c.muted }]}>全部会话</Text>
+                      <View style={styles.hostMeta}>
+                        <Text style={[styles.hostCount, { color: c.muted }]}>{items.length} 个项目</Text>
+                        <ChevronRight
+                          color={c.muted}
+                          size={15}
+                          style={collapsed ? undefined : styles.chevronOpen}
+                        />
                       </View>
-                      <View style={[styles.metaCard, { backgroundColor: c.background }]}>
-                        <Text style={[styles.metaValue, { color: c.success }]}>
-                          {project.runningCount}
-                        </Text>
-                        <Text style={[styles.metaLabel, { color: c.muted }]}>活跃中</Text>
+                    </Pressable>
+                    {!collapsed && (
+                      <View style={styles.projectGrid}>
+                        {items.map((project) => (
+                          <View
+                            key={`${project.hostId}-${project.id}`}
+                            style={[styles.gridCard, { backgroundColor: c.surface }]}
+                          >
+                            <View style={styles.gridCardHeader}>
+                              <FolderOpen color={c.accent} size={15} />
+                              <Text style={[styles.gridCardName, { color: c.text }]} numberOfLines={1}>
+                                {project.name}
+                              </Text>
+                            </View>
+                            <Text style={[styles.gridCardMeta, { color: c.muted }]} numberOfLines={1}>
+                              {project.sessionCount} 会话 · {project.runningCount} 活跃
+                            </Text>
+                            <View style={styles.gridCardActions}>
+                              <Pressable
+                                style={styles.gridAction}
+                                onPress={() => onOpenSessions(project)}
+                                hitSlop={6}
+                                accessibilityLabel={`查看${project.name}的会话`}
+                              >
+                                <ArrowRight color={c.accent} size={16} />
+                              </Pressable>
+                              <Pressable
+                                style={[
+                                  styles.gridAction,
+                                  { backgroundColor: connected ? c.accent : c.selected },
+                                ]}
+                                onPress={() => {
+                                  if (creatingProjectId === project.id) {
+                                    setSessionDrawerOpen(true);
+                                    return;
+                                  }
+                                  onCreate(project.id);
+                                  setSessionDrawerOpen(true);
+                                }}
+                                disabled={!connected}
+                                hitSlop={6}
+                                accessibilityLabel={`新建${project.name}会话`}
+                              >
+                                <Plus color={connected ? "#fff" : c.muted} size={15} />
+                              </Pressable>
+                            </View>
+                          </View>
+                        ))}
                       </View>
-                      <View style={[styles.machineCard, { backgroundColor: c.background }]}>
-                        <Laptop color={c.muted} size={15} />
-                        <Text style={[styles.machineName, { color: c.muted }]} numberOfLines={1}>
-                          {host?.displayName || host?.hostname || "未知设备"}
-                        </Text>
-                      </View>
-                    </View>
-
-                    <View style={styles.cardActions}>
-                      <Pressable
-                        style={styles.textAction}
-                        onPress={() => onOpenSessions(project)}
-                        accessibilityLabel={`查看${project.name}的会话`}
-                      >
-                        <Text style={[styles.actionText, { color: c.accent }]}>查看会话</Text>
-                        <ArrowRight color={c.accent} size={16} />
-                      </Pressable>
-                      <Pressable
-                        style={[
-                          styles.createButton,
-                          { backgroundColor: connected ? c.accent : c.selected },
-                        ]}
-                        onPress={() => {
-                          if (creatingProjectId === project.id) {
-                            setSessionDrawerOpen(true);
-                            return;
-                          }
-                          onCreate(project.id);
-                          setSessionDrawerOpen(true);
-                        }}
-                        disabled={!connected}
-                        accessibilityLabel={`新建${project.name}会话`}
-                      >
-                        <Plus color={connected ? "#fff" : c.muted} size={16} />
-                        <Text style={{ color: connected ? "#fff" : c.muted, fontWeight: "700" }}>
-                          新建会话
-                        </Text>
-                      </Pressable>
-                    </View>
+                    )}
                   </View>
                 );
               })}
@@ -314,7 +336,7 @@ export function Projects({
             <ActionButtons
               cancelLabel="取消"
               confirmLabel="确认创建"
-              confirmDisabled={!selectedModel}
+              confirmDisabled={models.length > 0 && !selectedModel}
               onCancel={() => {
                 setSessionDrawerOpen(false);
                 onCancelCreate();
@@ -333,6 +355,11 @@ export function Projects({
               }))}
               onChange={onSelectModel}
             />
+            {models.length === 0 && (
+              <Text style={[styles.modelHint, { color: c.muted }]}>
+                暂无可选模型，将使用设备默认模型创建
+              </Text>
+            )}
             <Select
               label="思考强度"
               value={selectedThinkingLevel}
@@ -446,52 +473,40 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   helper: { fontSize: 12 },
-  cardList: { gap: 12 },
-  projectCard: { borderRadius: 16, padding: 14, gap: 14 },
-  cardHeader: { flexDirection: "row", alignItems: "center", gap: 10 },
-  cardTitleWrap: { flex: 1, gap: 3 },
-  projectName: { fontSize: 17, fontWeight: "800" },
-  projectDirectory: { fontSize: 12 },
-  hostStatus: { flexDirection: "row", alignItems: "center", gap: 5 },
-  statusDot: { width: 7, height: 7, borderRadius: 4 },
-  statusText: { fontSize: 11, fontWeight: "700" },
-  metaRow: { flexDirection: "row", gap: 8 },
-  metaCard: {
-    minWidth: 72,
-    borderRadius: radii.input,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    gap: 2,
-  },
-  metaValue: { fontSize: 19, fontWeight: "800" },
-  metaLabel: { fontSize: 11 },
-  machineCard: {
-    flex: 1,
-    minWidth: 0,
-    borderRadius: radii.input,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  machineName: { flex: 1, fontSize: 11, fontWeight: "700" },
-  cardActions: {
+  modelHint: { fontSize: 12, marginTop: -6, marginBottom: 4 },
+  groupList: { gap: 16 },
+  hostGroup: { gap: 10 },
+  hostHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: 10,
+    paddingVertical: 2,
   },
-  textAction: { flexDirection: "row", alignItems: "center", gap: 4, paddingVertical: 8 },
-  actionText: { fontSize: 13, fontWeight: "700" },
-  createButton: {
-    minHeight: 38,
-    borderRadius: radii.button,
-    paddingHorizontal: 12,
-    flexDirection: "row",
+  hostIdentity: { flexDirection: "row", alignItems: "center", gap: 7, flex: 1, minWidth: 0 },
+  hostName: { fontSize: 14, fontWeight: "800", flex: 1 },
+  hostMeta: { flexDirection: "row", alignItems: "center", gap: 6 },
+  hostCount: { fontSize: 12, fontWeight: "600" },
+  chevronOpen: { transform: [{ rotate: "90deg" }] },
+  projectGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  gridCard: {
+    width: "48.2%",
+    flexGrow: 1,
+    borderRadius: 14,
+    padding: 12,
+    gap: 8,
+  },
+  gridCardHeader: { flexDirection: "row", alignItems: "center", gap: 6 },
+  gridCardName: { fontSize: 14, fontWeight: "700", flex: 1 },
+  gridCardMeta: { fontSize: 11 },
+  gridCardActions: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 2 },
+  gridAction: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     alignItems: "center",
-    gap: 5,
+    justifyContent: "center",
   },
+  statusDot: { width: 7, height: 7, borderRadius: 4 },
   createActions: {
     flexDirection: "row",
     justifyContent: "space-between",

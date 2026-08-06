@@ -4,6 +4,7 @@ import {
   ImagePlus,
   SendHorizontal,
   Settings2,
+  Square,
   X,
 } from "lucide-react-native";
 import {
@@ -48,6 +49,9 @@ export function Chat({
   onRemoveImage,
   onSend,
   onStop,
+  onInsertMessage,
+  queuedSteering,
+  queuedFollowUp,
   model,
   thinkingLevel,
   models,
@@ -71,8 +75,11 @@ export function Chat({
   onInputChange: (v: string) => void;
   onPickImage: () => void;
   onRemoveImage: (uri: string) => void;
-  onSend: () => void;
+  onSend: (behavior?: "steer" | "followUp") => void;
   onStop: () => void;
+  onInsertMessage: (text: string) => void;
+  queuedSteering: string[];
+  queuedFollowUp: string[];
   model: ModelOption | null;
   thinkingLevel: ThinkingLevel | null;
   models: ModelOption[];
@@ -157,9 +164,22 @@ export function Chat({
         contentContainerStyle={styles.messages}
         data={messages}
         keyExtractor={(item) => item.id}
-        renderItem={({ item }) => (
-          <MessageBubble message={item} streaming={streaming} streamKey={streamKey} />
-        )}
+        renderItem={({ item }) => {
+          const queued = queuedSteering.includes(item.text)
+            ? "steer"
+            : queuedFollowUp.includes(item.text)
+              ? "followUp"
+              : undefined;
+          return (
+            <MessageBubble
+              message={item}
+              streaming={streaming}
+              streamKey={streamKey}
+              queued={queued}
+              onInsertMessage={onInsertMessage}
+            />
+          );
+        }}
         ListEmptyComponent={<Empty text="输入一条消息开始对话。" />}
         onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: !streaming })}
       />
@@ -258,18 +278,27 @@ export function Chat({
             style={[styles.input, { color: c.text }]}
             value={input}
             onChangeText={onInputChange}
-            placeholder="问点什么…"
+            placeholder={streaming ? "正在回复，发送将排队" : "问点什么…"}
             placeholderTextColor={c.muted}
-            editable={!streaming}
             multiline
             textAlignVertical="center"
             returnKeyType="send"
-            onSubmitEditing={onSend}
+            onSubmitEditing={() => onSend("followUp")}
           />
+          {streaming && (
+            <Pressable
+              style={styles.stopBtn}
+              onPress={onStop}
+              hitSlop={6}
+              accessibilityLabel="停止生成"
+            >
+              <Square color={c.error} size={16} strokeWidth={2.2} />
+            </Pressable>
+          )}
           <Pressable
-            style={[styles.sendBtn, { backgroundColor: streaming ? c.error : c.accent }]}
-            onPress={streaming ? onStop : onSend}
-            accessibilityLabel={streaming ? "停止生成" : "发送消息"}
+            style={[styles.sendBtn, { backgroundColor: c.accent }]}
+            onPress={() => onSend("followUp")}
+            accessibilityLabel="发送消息"
           >
             <SendHorizontal color="#fff" size={19} strokeWidth={2.1} />
           </Pressable>
@@ -354,6 +383,13 @@ const styles = StyleSheet.create({
     height: 44,
     marginBottom: 4,
     borderRadius: 22,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  stopBtn: {
+    width: 36,
+    height: 36,
+    marginBottom: 4,
     alignItems: "center",
     justifyContent: "center",
   },

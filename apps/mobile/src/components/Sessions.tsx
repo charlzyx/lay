@@ -1,12 +1,12 @@
-import { ChevronDown } from "lucide-react-native";
-import { useRef, useState } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react-native";
+import { useMemo, useRef, useState } from "react";
 import {
   Dimensions,
+  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
-  Pressable,
   View,
 } from "react-native";
 import Animated from "react-native-reanimated";
@@ -171,6 +171,7 @@ export function Sessions({
   onArchive,
   onUnarchive,
   onStop,
+  onDelete,
   refreshing,
   onRefresh,
 }: {
@@ -184,11 +185,14 @@ export function Sessions({
   onOpen: (s: Session) => void;
   onArchive: (s: Session) => void;
   onUnarchive: (s: Session) => void;
-  onStop: (s: Session) => void;
+  onStop?: (s: Session) => void;
+  onDelete?: (s: Session) => void;
   refreshing?: boolean;
   onRefresh?: () => void;
 }) {
   const c = useColors();
+  const [archivedExpanded, setArchivedExpanded] = useState(false);
+
   const deviceProjects = projects.filter(
     (project) => !deviceFilter || project.hostId === deviceFilter,
   );
@@ -199,6 +203,17 @@ export function Sessions({
   );
   const shown = filtered.filter((session) => !session.archivedAt);
   const archived = filtered.filter((session) => session.archivedAt);
+
+  const recent = useMemo(
+    () => [...sessions].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 5),
+    [sessions],
+  );
+
+  const projectName = (session: Session) =>
+    projects.find(
+      (project) => project.id === session.projectId && project.hostId === session.hostId,
+    )?.name || session.directory;
+
   const deviceOptions = [
     { label: "全部设备", value: "" },
     ...hosts.map((host) => ({ label: host.displayName || host.hostname, value: host.id })),
@@ -207,6 +222,7 @@ export function Sessions({
     { label: "全部项目", value: "" },
     ...deviceProjects.map((project) => ({ label: project.name, value: project.id })),
   ];
+
   return (
     <Animated.ScrollView
       contentContainerStyle={styles.scroll}
@@ -229,6 +245,36 @@ export function Sessions({
         value={shown.length}
         label="当前结果"
       />
+      {recent.length > 0 && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.recentList}
+        >
+          {recent.map((session) => {
+            const archivedFlag = Boolean(session.archivedAt);
+            const statusColor = archivedFlag ? c.muted : session.running ? c.success : c.muted;
+            const statusText = archivedFlag ? "已归档" : session.running ? "运行中" : "已停止";
+            return (
+              <Pressable
+                key={session.id}
+                style={[styles.recentCard, { backgroundColor: c.surface }]}
+                onPress={() => onOpen(session)}
+                accessibilityLabel={`打开最近会话 ${projectName(session)}`}
+              >
+                <View style={[styles.recentDot, { backgroundColor: statusColor }]} />
+                <Text style={[styles.recentName, { color: c.text }]} numberOfLines={1}>
+                  {projectName(session)}
+                </Text>
+                <Text style={[styles.recentMeta, { color: c.muted }]} numberOfLines={1}>
+                  {statusText}
+                  {session.model ? ` · ${session.model}` : ""}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      )}
       <View style={styles.page}>
         <CascadeFilter
           deviceFilter={deviceFilter}
@@ -248,12 +294,7 @@ export function Sessions({
                 key={session.id}
                 session={session}
                 last={session.id === shown[shown.length - 1]?.id}
-                projectName={
-                  projects.find(
-                    (project) =>
-                      project.id === session.projectId && project.hostId === session.hostId,
-                  )?.name || session.directory
-                }
+                projectName={projectName(session)}
                 onOpen={onOpen}
                 onArchive={onArchive}
                 onStop={onStop}
@@ -264,23 +305,34 @@ export function Sessions({
 
         {archived.length > 0 && (
           <View style={styles.archivedSection}>
-            <Text style={[styles.sectionTitle, { color: c.text }]}>已归档</Text>
-            <View style={[styles.listCard, { backgroundColor: c.surface }]}>
-              {archived.map((session) => (
-                <SessionRow
-                  key={session.id}
-                  session={session}
-                  last={session.id === archived[archived.length - 1]?.id}
-                  projectName={
-                    projects.find(
-                      (project) =>
-                        project.id === session.projectId && project.hostId === session.hostId,
-                    )?.name || session.directory
-                  }
-                  onUnarchive={onUnarchive}
-                />
-              ))}
-            </View>
+            <Pressable
+              style={styles.archivedHeading}
+              onPress={() => setArchivedExpanded((v) => !v)}
+              accessibilityLabel="展开或收起已归档会话"
+            >
+              <Text style={[styles.sectionTitle, { color: c.text }]}>
+                已归档 · {archived.length}
+              </Text>
+              <ChevronRight
+                color={c.muted}
+                size={16}
+                style={archivedExpanded ? styles.chevronOpen : undefined}
+              />
+            </Pressable>
+            {archivedExpanded && (
+              <View style={[styles.listCard, { backgroundColor: c.surface }]}>
+                {archived.map((session) => (
+                  <SessionRow
+                    key={session.id}
+                    session={session}
+                    last={session.id === archived[archived.length - 1]?.id}
+                    projectName={projectName(session)}
+                    onUnarchive={onUnarchive}
+                    onDelete={onDelete}
+                  />
+                ))}
+              </View>
+            )}
           </View>
         )}
       </View>
@@ -290,6 +342,17 @@ export function Sessions({
 
 const styles = StyleSheet.create({
   scroll: { paddingBottom: 16 },
+  recentList: { paddingHorizontal: 20, paddingTop: 12, gap: 8 },
+  recentCard: {
+    width: 128,
+    borderRadius: radii.input,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 3,
+  },
+  recentDot: { width: 6, height: 6, borderRadius: 3 },
+  recentName: { fontSize: 13, fontWeight: "700" },
+  recentMeta: { fontSize: 11 },
   page: { paddingHorizontal: 20, paddingTop: 14, gap: 14 },
   filterSummary: {
     minHeight: 58,
@@ -329,5 +392,12 @@ const styles = StyleSheet.create({
   cascadeOption: { minHeight: 40, paddingHorizontal: 12, justifyContent: "center" },
   listCard: { borderRadius: 16, paddingHorizontal: 12 },
   archivedSection: { gap: 8 },
+  archivedHeading: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 2,
+  },
+  chevronOpen: { transform: [{ rotate: "90deg" }] },
   sectionTitle: { fontSize: 16, fontWeight: "800" },
 });

@@ -1,5 +1,5 @@
-import { Archive, RotateCcw, Square } from "lucide-react-native";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Archive, RotateCcw, Square, Trash2 } from "lucide-react-native";
+import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import type { Session } from "../domain/types";
 import { useColors } from "../theme";
 
@@ -10,6 +10,7 @@ export function SessionRow({
   onArchive,
   onUnarchive,
   onStop,
+  onDelete,
   last = false,
 }: {
   session: Session;
@@ -18,6 +19,7 @@ export function SessionRow({
   onArchive?: (s: Session) => void;
   onUnarchive?: (s: Session) => void;
   onStop?: (s: Session) => void;
+  onDelete?: (s: Session) => void;
   last?: boolean;
 }) {
   const c = useColors();
@@ -52,13 +54,35 @@ export function SessionRow({
         </Text>
       </Pressable>
       {archived ? (
-        <Pressable
-          style={styles.action}
-          onPress={() => onUnarchive?.(session)}
-          accessibilityLabel="取消归档会话"
-        >
-          <RotateCcw color={c.accent} size={16} />
-        </Pressable>
+        <View style={styles.actions}>
+          <Pressable
+            style={styles.action}
+            onPress={() => onUnarchive?.(session)}
+            accessibilityLabel="取消归档会话"
+          >
+            <RotateCcw color={c.accent} size={16} />
+          </Pressable>
+          <Pressable
+            style={styles.action}
+            onPress={() => {
+              Alert.alert(
+                "删除会话",
+                `确定删除 ${title}？删除后无法恢复。`,
+                [
+                  { text: "取消", style: "cancel" },
+                  {
+                    text: "删除",
+                    style: "destructive",
+                    onPress: () => onDelete?.(session),
+                  },
+                ],
+              );
+            }}
+            accessibilityLabel="删除会话"
+          >
+            <Trash2 color={c.error} size={15} />
+          </Pressable>
+        </View>
       ) : (
         <View style={styles.actions}>
           {session.running && (

@@ -1,11 +1,12 @@
 import { LinearGradient } from "expo-linear-gradient";
-import { Fingerprint, Link, Moon, Pencil, Sun } from "lucide-react-native";
+import { ChevronRight, Fingerprint, Link, Moon, Pencil, Plus, Sun, Trash2 } from "lucide-react-native";
 import { useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from "react-native";
 import Animated from "react-native-reanimated";
 import type { Host, User } from "../domain/types";
 import { radii, useColors } from "../theme";
 import { BottomSheet } from "./BottomSheet";
+import { Empty } from "./Empty";
 import { PageHeader } from "./PageHeader";
 import { Setting } from "./Setting";
 
@@ -30,6 +31,9 @@ export function Me({
   onBiometricToggle,
   onLogout,
   onRenameHost,
+  onRemoveHost,
+  refreshing,
+  onRefresh,
 }: {
   user: User;
   hosts: Host[];
@@ -51,13 +55,30 @@ export function Me({
   onBiometricToggle: () => void;
   onLogout: () => void;
   onRenameHost: (host: Host, displayName: string) => void;
+  onRemoveHost: (host: Host) => void;
+  refreshing?: boolean;
+  onRefresh?: () => void;
 }) {
   const [renameTarget, setRenameTarget] = useState<Host | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const [bindDrawerOpen, setBindDrawerOpen] = useState(false);
   const c = useColors();
   const onlineCount = hosts.filter((h) => h.online).length;
   return (
-    <Animated.ScrollView contentContainerStyle={styles.scroll} stickyHeaderIndices={[0]}>
+    <Animated.ScrollView
+      contentContainerStyle={styles.scroll}
+      stickyHeaderIndices={[0]}
+      refreshControl={
+        onRefresh ? (
+          <RefreshControl
+            refreshing={Boolean(refreshing)}
+            onRefresh={onRefresh}
+            tintColor={c.accent}
+            colors={[c.accent]}
+          />
+        ) : undefined
+      }
+    >
       <PageHeader title="我的" subtitle="账号、设备与偏好" value={onlineCount} label="台在线" />
       <View style={styles.page}>
         <LinearGradient
@@ -76,34 +97,29 @@ export function Me({
             </Pressable>
           </View>
         </LinearGradient>
-        <View style={[styles.deviceCard, { backgroundColor: c.surface }]}>
-          {hosts.map((host) => {
-            const connected = connectedIds.includes(host.id);
-            return (
-              <View key={host.id} style={styles.deviceRow}>
-                <View style={styles.hostCopy}>
-                  <Text style={[styles.rowTitle, { color: c.text }]}>
-                    {host.displayName || host.hostname}
-                  </Text>
-                  <Text style={[styles.meta, { color: c.muted }]}>
-                    {host.os} · {host.arch}
-                  </Text>
-                </View>
-                <View style={styles.hostActions}>
-                  <Pressable
-                    onPress={() => {
-                      setRenameTarget(host);
-                      setRenameValue(host.displayName || host.hostname);
-                    }}
-                    hitSlop={8}
-                    accessibilityLabel="重命名设备"
-                  >
-                    <Pencil color={c.muted} size={17} />
-                  </Pressable>
-                  <View style={styles.statusRow}>
+        <View style={styles.deviceSectionHeader}>
+          <Text style={[styles.sectionLabel, { color: c.muted }]}>设备 · {hosts.length}</Text>
+          <Pressable
+            style={styles.bindEntry}
+            onPress={() => setBindDrawerOpen(true)}
+            accessibilityLabel="绑定新设备"
+          >
+            <Plus color={c.accent} size={15} />
+            <Text style={[styles.bindEntryText, { color: c.accent }]}>绑定</Text>
+          </Pressable>
+        </View>
+        {hosts.length === 0 ? (
+          <Empty text="暂无设备，点右上角绑定新设备。" />
+        ) : (
+          <View style={styles.deviceGrid}>
+            {hosts.map((host) => {
+              const connected = connectedIds.includes(host.id);
+              return (
+                <View key={host.id} style={[styles.deviceCard, { backgroundColor: c.surface }]}>
+                  <View style={styles.deviceCardHeader}>
                     <View
                       style={[
-                        styles.dot,
+                        styles.deviceDot,
                         {
                           backgroundColor: connected
                             ? c.success
@@ -113,39 +129,50 @@ export function Me({
                         },
                       ]}
                     />
-                    <Text
-                      style={[
-                        styles.statusBadge,
-                        { color: connected ? c.success : host.online ? c.warning : c.muted },
-                      ]}
-                    >
-                      {connected ? "已连接" : host.online ? "在线" : "离线"}
+                    <Text style={[styles.deviceName, { color: c.text }]} numberOfLines={1}>
+                      {host.displayName || host.hostname}
                     </Text>
+                    <Pressable
+                      style={styles.deviceAction}
+                      onPress={() => {
+                        setRenameTarget(host);
+                        setRenameValue(host.displayName || host.hostname);
+                      }}
+                      hitSlop={6}
+                      accessibilityLabel="重命名设备"
+                    >
+                      <Pencil color={c.muted} size={13} />
+                    </Pressable>
+                    <Pressable
+                      style={styles.deviceAction}
+                      onPress={() => {
+                        Alert.alert(
+                          "移除设备",
+                          `确定移除 ${host.displayName || host.hostname}？移除后可重新绑定。`,
+                          [
+                            { text: "取消", style: "cancel" },
+                            {
+                              text: "移除",
+                              style: "destructive",
+                              onPress: () => onRemoveHost(host),
+                            },
+                          ],
+                        );
+                      }}
+                      hitSlop={6}
+                      accessibilityLabel="移除设备"
+                    >
+                      <Trash2 color={c.muted} size={13} />
+                    </Pressable>
                   </View>
+                  <Text style={[styles.deviceMeta, { color: c.muted }]} numberOfLines={1}>
+                    {connected ? "已连接" : host.online ? "在线" : "离线"} · {host.os} · {host.arch}
+                  </Text>
                 </View>
-                <View style={[styles.rowDivider, { backgroundColor: c.border }]} />
-              </View>
-            );
-          })}
-          <View style={styles.deviceRow}>
-            <TextInput
-              style={[styles.field, styles.bindInput, { color: c.text, borderColor: c.border }]}
-              value={pairingCode}
-              onChangeText={onPairingChange}
-              placeholder="绑定新设备"
-              placeholderTextColor={c.muted}
-              autoCapitalize="none"
-            />
-            <Pressable
-              onPress={onPair}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel="确认绑定"
-            >
-              <Link color={c.accent} size={19} />
-            </Pressable>
+              );
+            })}
           </View>
-        </View>
+        )}
 
         <Text style={[styles.sectionLabel, { color: c.muted }]}>偏好</Text>
         <View style={[styles.prefsCard, { backgroundColor: c.surface }]}>
@@ -226,6 +253,41 @@ export function Me({
           </Pressable>
         </View>
       </BottomSheet>
+
+      <BottomSheet
+        visible={bindDrawerOpen}
+        title="绑定新设备"
+        onClose={() => setBindDrawerOpen(false)}
+      >
+        <View style={styles.bindDrawerContent}>
+          <Text style={[styles.bindHint, { color: c.muted }]}>
+            在目标机器上启动 lay-connector，终端会显示配对码，输入后确认绑定。
+          </Text>
+          <TextInput
+            style={[styles.field, { color: c.text, borderColor: c.border }]}
+            value={pairingCode}
+            onChangeText={onPairingChange}
+            placeholder="输入配对码"
+            placeholderTextColor={c.muted}
+            autoCapitalize="none"
+            autoFocus
+          />
+          <Pressable
+            style={[
+              styles.bindButton,
+              { backgroundColor: pairingCode.trim() ? c.accent : c.selected },
+            ]}
+            disabled={!pairingCode.trim()}
+            onPress={() => {
+              onPair();
+              setBindDrawerOpen(false);
+            }}
+            accessibilityLabel="确认绑定"
+          >
+            <Text style={styles.bindButtonText}>确认绑定</Text>
+          </Pressable>
+        </View>
+      </BottomSheet>
     </Animated.ScrollView>
   );
 }
@@ -249,32 +311,46 @@ const styles = StyleSheet.create({
   },
   heroTitle: { color: "#fff", fontSize: 27, fontWeight: "800" },
   heroAction: { color: "#fff", fontSize: 14, fontWeight: "700" },
-  deviceCard: { borderRadius: 14, overflow: "hidden" },
-  deviceRow: {
-    minHeight: 64,
-    paddingHorizontal: 15,
+  deviceSectionHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: 12,
+    marginTop: 12,
   },
-  rowDivider: {
-    position: "absolute",
-    left: 15,
-    right: 0,
-    bottom: 0,
-    height: StyleSheet.hairlineWidth,
+  bindEntry: { flexDirection: "row", alignItems: "center", gap: 4, paddingVertical: 4 },
+  bindEntryText: { fontSize: 13, fontWeight: "700" },
+  deviceGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  deviceCard: {
+    width: "48.2%",
+    flexGrow: 1,
+    borderRadius: 12,
+    padding: 10,
+    gap: 5,
   },
-  rowTitle: { fontSize: 16, fontWeight: "700" },
-  meta: { fontSize: 13, lineHeight: 19 },
-  statusRow: { flexDirection: "row", alignItems: "center", gap: 5 },
-  dot: { width: 7, height: 7, borderRadius: 4 },
-  statusBadge: { fontSize: 13, fontWeight: "700", lineHeight: 16, includeFontPadding: false },
+  deviceCardHeader: { flexDirection: "row", alignItems: "center", gap: 5 },
+  deviceDot: { width: 6, height: 6, borderRadius: 3 },
+  deviceName: { flex: 1, fontSize: 13, fontWeight: "700" },
+  deviceMeta: { fontSize: 10 },
+  deviceAction: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  bindDrawerContent: { gap: 12, paddingTop: 4, paddingBottom: 8, paddingHorizontal: 20 },
+  bindHint: { fontSize: 12, lineHeight: 18 },
+  bindButton: {
+    minHeight: 44,
+    borderRadius: radii.button,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  bindButtonText: { color: "#fff", fontWeight: "700" },
   sectionLabel: {
     fontSize: 12,
     fontWeight: "700",
     letterSpacing: 0.4,
-    marginTop: 12,
     textTransform: "uppercase",
   },
   field: {

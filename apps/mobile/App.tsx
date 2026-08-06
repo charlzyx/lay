@@ -1,4 +1,4 @@
-import { X } from "lucide-react-native";
+import { LayoutGrid, MessageSquare, User, X } from "lucide-react-native";
 import * as ImagePicker from "expo-image-picker";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -33,6 +33,7 @@ import type { InboundMessage } from "./src/domain/protocol";
 import type {
   ChatMessage,
   Host,
+  ModelOption,
   Page,
   PromptImage,
   Project,
@@ -57,12 +58,11 @@ const MAX_IMAGES = 2;
 const MAX_IMAGE_DATA = 256 * 1024;
 const DEVICE_QA_TOKEN = process.env.EXPO_PUBLIC_LAY_DEVICE_QA_TOKEN || "";
 
-const pages: Array<{ page: Page; label: string }> = [
-  { page: "projects", label: "工作台" },
-  { page: "sessions", label: "会话" },
-  { page: "me", label: "我的" },
+const pages: Array<{ page: Page; label: string; icon: typeof LayoutGrid }> = [
+  { page: "projects", label: "工作台", icon: LayoutGrid },
+  { page: "sessions", label: "会话", icon: MessageSquare },
+  { page: "me", label: "我的", icon: User },
 ];
-
 export default function App() {
   const { state, api: stateApi } = useAppState(DEFAULT_RELAY_URL);
   const insets = useSafeAreaInsets();
@@ -85,6 +85,7 @@ export default function App() {
     id: string;
     message: string;
     images: PromptImage[];
+    streamingBehavior?: "steer" | "followUp";
   } | null>(null);
   const syncedProjectKeyRef = useRef(new Map<string, string>());
   const activeSessionRef = useRef<Session | null>(null);
@@ -96,6 +97,7 @@ export default function App() {
   const draftRef = useRef({ input: chat.input, imageCount: chat.images.length });
   const [sessionAttached, setSessionAttached] = useState(false);
   const [refreshingSessions, setRefreshingSessions] = useState(false);
+  const [refreshingProjects, setRefreshingProjects] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<AppUpdate | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   authRef.current = auth;
@@ -104,6 +106,23 @@ export default function App() {
   draftRef.current = { input: chat.input, imageCount: chat.images.length };
 
   const handleMessage = useCallback((hostId: string, msg: InboundMessage) => {
+    if (__DEV__) {
+      if (msg.type === "models.list.result") console.log(`[lay] models.list.result host=${hostId} models=${msg.models.length}`);
+      if (msg.type === "bridge.error") console.log(`[lay] bridge.error host=${hostId} code=${String((msg as { code?: unknown }).code ?? "")} msg=${String((msg as { message?: unknown }).message ?? "")}`);
+      if (msg.type === "tunnel.ready") console.log(`[lay] tunnel.ready host=${hostId}`);
+    }
+    if (msg.type === "bridge.error") {
+      const code = (msg as { code?: unknown }).code;
+      if (code === "SESSION_NOT_RUNNING" && activeSessionRef.current) {
+        stateApi.notice("会话已停止，正在自动恢复…");
+        tunnelRef.current?.send(hostId, {
+          type: "session.resume",
+          id: createMessageId(),
+          sessionId: activeSessionRef.current.id,
+        });
+        return;
+      }
+    }
     if (msg.type !== "tunnel.ready") {
       const result = handleInbound(msg, hostId);
       stateApi.applyInbound(result.updates);
@@ -149,6 +168,7 @@ export default function App() {
             data,
             mimeType,
           })),
+          streamingBehavior: pendingPrompt.streamingBehavior,
         })
       ) {
         stateApi.notice("消息正在送达 Pi…");
@@ -233,6 +253,7 @@ export default function App() {
     refreshTimerRef.current = setTimeout(() => setRefreshingSessions(false), 1200);
   }, [refreshSessions]);
 
+
   const handleTunnelClose = useCallback((hostId: string, event: CloseEvent) => {
     setSessionAttached(false);
     const active = activeSessionRef.current;
@@ -297,12 +318,24 @@ export default function App() {
         });
         stateApi.hosts(result.hosts);
         connectAllHosts(result.hosts, token, relay.url);
+        return result.hosts;
       } catch {
-        /* non-critical */
+        return null;
       }
     },
     [relay.url, connectAllHosts],
   );
+
+  const onRefreshProjects = useCallback(async () => {
+    setRefreshingProjects(true);
+    await refreshHosts(authRef.current.token);
+    for (const hostId of hosts.connectedIds) {
+      syncedProjectKeyRef.current.delete(hostId);
+      tunnelRef.current?.send(hostId, { type: "projects.list", id: createMessageId() });
+    }
+    clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = setTimeout(() => setRefreshingProjects(false), 1200);
+  }, [refreshHosts, hosts.connectedIds]);
 
   const restore = useCallback(async () => {
     try {
@@ -343,6 +376,20 @@ export default function App() {
     restore();
     return () => tunnel.closeAll();
   }, []);
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const token = authRef.current.token;
+      const endpoint = relayRef.current.url;
+      if (!token || !endpoint) return;
+      const wsBase = relayBases(endpoint.trim().replace(/\/$/, "")).ws;
+      for (const host of hostsRef.current) {
+        if (host.online && !tunnel.isConnected(host.id)) {
+          tunnel.connect(host.id, token, endpoint, wsBase);
+        }
+      }
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [tunnel]);
   useEffect(() => {
     const sessionId = activeSessionRef.current?.id;
     if (!sessionId || chat.messages.length === 0) return;
@@ -394,57 +441,61 @@ export default function App() {
     }
   }, [relay.url, auth.username, auth.password, auth.biometric, refreshHosts]);
 
-  const sendMessage = useCallback(() => {
-    const body = chat.input.trim();
-    const hostId = activeHostRef.current;
-    if (chat.streaming || (!body && !chat.images.length)) return;
-    if (!hostId || !activeSessionRef.current) {
-      stateApi.notice("消息未发送：当前会话没有关联设备");
-      return;
-    }
-    if (pendingPromptRef.current) {
-      stateApi.notice("上一条消息仍在等待送达 Pi");
-      return;
-    }
-
-    const message = body || "请查看附件图片。";
-    const id = createMessageId();
-    const images = chat.images;
-    pendingPromptRef.current = { hostId, id, message, images };
-    stateApi.addMessage({
-      id,
-      role: "user",
-      text: message,
-      images: images.map((image) => image.uri),
-    });
-    stateApi.chatInput("");
-    stateApi.chatImages([]);
-
-    if (tunnel.isConnected(hostId) && sessionAttached) {
-      if (
-        tunnel.send(hostId, {
-          type: "prompt",
-          id,
-          message,
-          images: images.map(({ data, mimeType }) => ({ type: "image", data, mimeType })),
-        })
-      ) {
-        stateApi.notice("消息正在送达 Pi…");
+  const sendMessage = useCallback(
+    (streamingBehavior?: "steer" | "followUp", explicitText?: string) => {
+      const body = (explicitText ?? chat.input).trim();
+      const hostId = activeHostRef.current;
+      if (!body && !chat.images.length) return;
+      if (!hostId || !activeSessionRef.current) {
+        stateApi.notice("消息未发送：当前会话没有关联设备");
         return;
       }
-    }
+      if (pendingPromptRef.current) {
+        stateApi.notice("上一条消息仍在等待送达 Pi");
+        return;
+      }
 
-    const host = hostsRef.current.find((item) => item.id === hostId);
-    if (!host?.online) {
-      stateApi.notice("消息已保留；设备恢复在线后将自动发送");
-      return;
-    }
-    pendingSessionRef.current = { session: activeSessionRef.current, hostId };
-    setSessionAttached(false);
-    const endpoint = relayRef.current.url;
-    tunnel.reconnect(hostId, authRef.current.token, endpoint, relayBases(endpoint).ws);
-    stateApi.notice("正在恢复连接并发送消息…");
-  }, [chat, sessionAttached, tunnel]);
+      const message = body || "请查看附件图片。";
+      const id = createMessageId();
+      const images = chat.images;
+      pendingPromptRef.current = { hostId, id, message, images, streamingBehavior };
+      stateApi.addMessage({
+        id,
+        role: "user",
+        text: message,
+        images: images.map((image) => image.uri),
+      });
+      stateApi.chatInput(explicitText ? chat.input : "");
+      stateApi.chatImages(explicitText ? chat.images : []);
+
+      if (tunnel.isConnected(hostId) && sessionAttached) {
+        if (
+          tunnel.send(hostId, {
+            type: "prompt",
+            id,
+            message,
+            images: images.map(({ data, mimeType }) => ({ type: "image", data, mimeType })),
+            streamingBehavior,
+          })
+        ) {
+          stateApi.notice("消息正在送达 Pi…");
+          return;
+        }
+      }
+
+      const host = hostsRef.current.find((item) => item.id === hostId);
+      if (!host?.online) {
+        stateApi.notice("消息已保留；设备恢复在线后将自动发送");
+        return;
+      }
+      pendingSessionRef.current = { session: activeSessionRef.current, hostId };
+      setSessionAttached(false);
+      const endpoint = relayRef.current.url;
+      tunnel.reconnect(hostId, authRef.current.token, endpoint, relayBases(endpoint).ws);
+      stateApi.notice("正在恢复连接并发送消息…");
+    },
+    [chat, sessionAttached, tunnel],
+  );
 
   const updateChatInput = useCallback((value: string) => {
     if (value) {
@@ -516,6 +567,37 @@ export default function App() {
     [auth.token, relay.url, refreshHosts],
   );
 
+  const removeHost = useCallback(
+    async (host: Host) => {
+      try {
+        await api(relay.url, `/v1/hosts/${encodeURIComponent(host.id)}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${auth.token}` },
+        });
+        tunnel.disconnect(host.id);
+        stateApi.applyInbound([
+          (state) => {
+            const slots = { ...state.hosts.slots };
+            delete slots[host.id];
+            return {
+              ...state,
+              hosts: {
+                ...state.hosts,
+                slots,
+                connectedIds: state.hosts.connectedIds.filter((id) => id !== host.id),
+                activeId: state.hosts.activeId === host.id ? "" : state.hosts.activeId,
+              },
+            };
+          },
+        ]);
+        await refreshHosts(auth.token);
+        stateApi.notice("设备已移除，可重新绑定");
+      } catch (error) {
+        stateApi.fail(error instanceof Error ? error.message : "移除设备失败");
+      }
+    },
+    [relay.url, auth.token, tunnel, refreshHosts, stateApi],
+  );
   const pairDevice = useCallback(async () => {
     try {
       await api(relay.url, "/v1/pairings/confirm", {
@@ -524,7 +606,17 @@ export default function App() {
         body: JSON.stringify({ userCode: relay.pairingCode, confirm: true }),
       });
       stateApi.pairingCode("");
-      await refreshHosts(auth.token);
+      const before = hostsRef.current.length;
+      const first = await refreshHosts(auth.token);
+      if (!first || first.length <= before) {
+        // host 记录在 connector 轮询到凭据后才创建，需等待其注册
+        for (let i = 0; i < 10; i++) {
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+          const list = await refreshHosts(auth.token);
+          if (list && list.length > before) break;
+        }
+      }
+      stateApi.notice("设备绑定成功");
     } catch {
       /* non-critical */
     }
@@ -570,6 +662,32 @@ export default function App() {
     [auth.token, hosts.list, relay.url, tunnel],
   );
 
+  const sendCreateSession = useCallback(
+    (projectId: string, hostId: string, model: string, thinkingLevel: ThinkingLevel) => {
+      const message = {
+        type: "session.create" as const,
+        id: createMessageId(),
+        projectId,
+        model,
+        thinkingLevel,
+      };
+      if (tunnel.send(hostId, message)) {
+        activeHostRef.current = hostId;
+        return true;
+      }
+      const host = hosts.list.find((item) => item.id === hostId);
+      if (!host?.online) {
+        stateApi.fail("设备当前离线，无法新建会话");
+        return false;
+      }
+      pendingCreateRef.current = { projectId, hostId, model, thinkingLevel };
+      tunnel.connect(hostId, auth.token, relay.url, relayBases(relay.url).ws);
+      stateApi.notice("正在重连设备并新建会话");
+      return true;
+    },
+    [auth.token, hosts.list, relay.url, tunnel],
+  );
+
   const createSession = useCallback(
     (projectId: string, hostId: string) => {
       const slot = hosts.slots[hostId];
@@ -581,37 +699,11 @@ export default function App() {
         stateApi.creatingProject(projectId);
         return;
       }
-      if (!session.creationModel) {
-        stateApi.fail("该设备没有可用模型，暂不能创建会话");
-        return;
-      }
-      const message = {
-        type: "session.create" as const,
-        id: createMessageId(),
-        projectId,
-        model: session.creationModel,
-        thinkingLevel: session.creationThinkingLevel,
-      };
-      if (tunnel.send(hostId, message)) {
-        activeHostRef.current = hostId;
+      if (sendCreateSession(projectId, hostId, session.creationModel, session.creationThinkingLevel)) {
         stateApi.creatingProject("");
-        return;
       }
-      const host = hosts.list.find((item) => item.id === hostId);
-      if (!host?.online) {
-        stateApi.fail("设备当前离线，无法新建会话");
-        return;
-      }
-      pendingCreateRef.current = {
-        projectId,
-        hostId,
-        model: session.creationModel,
-        thinkingLevel: session.creationThinkingLevel,
-      };
-      tunnel.connect(hostId, auth.token, relay.url, relayBases(relay.url).ws);
-      stateApi.notice("正在重连设备并新建会话");
     },
-    [auth.token, hosts.list, hosts.slots, relay.url, session, tunnel],
+    [hosts.slots, sendCreateSession, session.creationModel, session.creationThinkingLevel, session.creatingProjectId],
   );
 
   const archiveSession = useCallback(
@@ -657,6 +749,22 @@ export default function App() {
         })
       ) {
         stateApi.fail("无法停止会话：设备连接已断开");
+      }
+    },
+    [tunnel],
+  );
+
+  const deleteSession = useCallback(
+    (item: Session) => {
+      if (
+        !item.hostId ||
+        !tunnel.send(item.hostId, {
+          type: "session.delete",
+          id: createMessageId(),
+          sessionId: item.id,
+        })
+      ) {
+        stateApi.fail("无法删除会话：设备连接已断开");
       }
     },
     [tunnel],
@@ -739,6 +847,14 @@ export default function App() {
     return result.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }, [hosts.slots]);
 
+  const modelsByHost = useMemo(() => {
+    const result: Record<string, ModelOption[]> = {};
+    for (const [hostId, slot] of Object.entries(hosts.slots)) {
+      result[hostId] = slot.models;
+    }
+    return result;
+  }, [hosts.slots]);
+
   const colors = palettes[ui.theme];
 
   // --- render ---
@@ -795,6 +911,11 @@ export default function App() {
         onPress={() => stateApi.page(item.page)}
         accessibilityLabel={item.label}
       >
+        <item.icon
+          size={20}
+          color={selected ? colors.accent : colors.muted}
+          strokeWidth={selected ? 2.2 : 1.8}
+        />
         <Text
           style={[
             styles.navText,
@@ -854,6 +975,9 @@ export default function App() {
             onStop={() =>
               tunnel.send(activeHostRef.current, { type: "abort", id: createMessageId() })
             }
+            onInsertMessage={(text) => sendMessage("steer", text)}
+            queuedSteering={chat.queuedSteering}
+            queuedFollowUp={chat.queuedFollowUp}
             model={chat.model}
             thinkingLevel={chat.thinkingLevel}
             models={chat.availableModels}
@@ -911,6 +1035,8 @@ export default function App() {
                   onSelectModel={stateApi.creationModel}
                   onSelectThinkingLevel={stateApi.creationThinking}
                   onCancelCreate={() => stateApi.creatingProject("")}
+                  refreshing={refreshingProjects}
+                  onRefresh={onRefreshProjects}
                 />
               )}
               {nav.page === "sessions" && (
@@ -926,7 +1052,7 @@ export default function App() {
                   onArchive={archiveSession}
                   onUnarchive={unarchiveSession}
                   onStop={stopSession}
-                  refreshing={refreshingSessions}
+                  onDelete={deleteSession}
                   onRefresh={onRefreshSessions}
                 />
               )}
@@ -952,6 +1078,9 @@ export default function App() {
                   onLogout={logout}
                   onPair={pairDevice}
                   onRenameHost={renameHost}
+                  onRemoveHost={removeHost}
+                  refreshing={refreshingProjects}
+                  onRefresh={onRefreshProjects}
                 />
               )}
             </View>
@@ -982,8 +1111,8 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
   },
   brand: { fontSize: 21, fontWeight: "800", marginBottom: 18 },
-  navItem: { flex: 1, minHeight: 54, alignItems: "center", justifyContent: "center" },
-  navText: { fontSize: 14, fontWeight: "500" },
+  navItem: { flex: 1, minHeight: 54, alignItems: "center", justifyContent: "center", gap: 2 },
+  navText: { fontSize: 11, fontWeight: "500" },
   navTextSelected: { fontWeight: "800" },
   toast: {
     position: "absolute",
