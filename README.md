@@ -17,6 +17,32 @@ Mobile / Web ──WebSocket──> Relay <──WebSocket── Host <──loc
 - Android / Web 共用 Expo 客户端
 - Relay 保持协议无关，可继续接入 ACP 或其他 Agent Endpoint
 
+## 界面预览
+
+### 客户端
+
+| 登录 | 工作台 | 会话列表 |
+| --- | --- | --- |
+| ![](screenshots/login.jpg) | ![](screenshots/workspace.jpg) | ![](screenshots/chat-list.jpg) |
+
+| 会话筛选 | 新建会话 | 新建项目 |
+| --- | --- | --- |
+| ![](screenshots/session-filter.jpg) | ![](screenshots/new-chat.jpg) | ![](screenshots/new-project.jpg) |
+
+| 会话配置 | 设备绑定 | 我的 |
+| --- | --- | --- |
+| ![](screenshots/chat-config.jpg) | ![](screenshots/device-bind.jpg) | ![](screenshots/me.jpg) |
+
+| 聊天内联渲染（Mermaid / 表格） | 聊天内联 HTML |
+| --- | --- |
+| ![](screenshots/chat-inline-render.jpg) | ![](screenshots/chat-inline-html.jpg) |
+
+### 管理端
+
+| 远程管理登录 | 远程管理面板 | 远程项目 | 本机管理面板 |
+| --- | --- | --- | --- |
+| ![](screenshots/remote-admin-login.png) | ![](screenshots/remote-admin.png) | ![](screenshots/remote-projects.png) | ![](screenshots/local-host-dash.png) |
+
 ## 快速开始
 
 ### 1. 启动 Relay
