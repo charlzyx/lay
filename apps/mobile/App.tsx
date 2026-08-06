@@ -56,6 +56,7 @@ import {
 const DEFAULT_RELAY_URL = process.env.EXPO_PUBLIC_RELAY_URL || "http://relay.example.com:8080";
 const MAX_IMAGES = 2;
 const MAX_IMAGE_DATA = 256 * 1024;
+const PROMPT_DELIVERY_TIMEOUT_MS = 60_000;
 const DEVICE_QA_TOKEN = process.env.EXPO_PUBLIC_LAY_DEVICE_QA_TOKEN || "";
 
 const pages: Array<{ page: Page; label: string; icon: typeof LayoutGrid }> = [
@@ -87,6 +88,7 @@ export default function App() {
     images: PromptImage[];
     streamingBehavior?: "steer" | "followUp";
   } | null>(null);
+  const pendingPromptTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncedProjectKeyRef = useRef(new Map<string, string>());
   const activeSessionRef = useRef<Session | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -105,6 +107,15 @@ export default function App() {
   hostsRef.current = hosts.list;
   draftRef.current = { input: chat.input, imageCount: chat.images.length };
 
+  const clearPendingPrompt = useCallback((restoreText = false) => {
+    const pending = pendingPromptRef.current;
+    if (pending && restoreText && pending.message && !pending.images.length) {
+      stateApi.chatInput(pending.message);
+    }
+    pendingPromptRef.current = null;
+    clearTimeout(pendingPromptTimerRef.current);
+  }, [stateApi]);
+
   const handleMessage = useCallback((hostId: string, msg: InboundMessage) => {
     if (__DEV__) {
       if (msg.type === "models.list.result") console.log(`[lay] models.list.result host=${hostId} models=${msg.models.length}`);
@@ -115,11 +126,12 @@ export default function App() {
       const code = (msg as { code?: unknown }).code;
       if (code === "SESSION_NOT_RUNNING" && activeSessionRef.current) {
         stateApi.notice("会话已停止，正在自动恢复…");
-        tunnelRef.current?.send(hostId, {
+        const sent = tunnelRef.current?.send(hostId, {
           type: "session.resume",
           id: createMessageId(),
           sessionId: activeSessionRef.current.id,
         });
+        if (!sent) clearPendingPrompt();
         return;
       }
     }
@@ -129,6 +141,17 @@ export default function App() {
       for (const cmd of result.tunnelCmds) {
         if (cmd.type === "send") tunnelRef.current?.send(cmd.hostId, cmd.msg);
       }
+    }
+    if (msg.type === "bridge.error") {
+      const pending = pendingPromptRef.current;
+      const errorId = (msg as { id?: unknown }).id;
+      if (pending && typeof errorId === "string" && errorId === pending.id) {
+        clearPendingPrompt(true);
+        stateApi.notice("上一条消息发送失败，请重试");
+      }
+    }
+    if (msg.type === "bridge.process_exit") {
+      clearPendingPrompt();
     }
     if (msg.type === "tunnel.ready") {
       clearTimeout(disconnectNoticeTimerRef.current);
@@ -172,10 +195,15 @@ export default function App() {
         })
       ) {
         stateApi.notice("消息正在送达 Pi…");
+      } else if (pendingPrompt?.hostId === hostId) {
+        clearPendingPrompt(true);
+        stateApi.notice("上一条消息发送失败，请重试");
       }
     }
     if (msg.type === "prompt.accepted") {
-      if (pendingPromptRef.current?.id === msg.id) pendingPromptRef.current = null;
+      if (pendingPromptRef.current?.id === msg.id && pendingPromptRef.current.hostId === hostId) {
+        clearPendingPrompt();
+      }
       stateApi.notice("");
     }
     if (msg.type === "bridge.process_exit") {
@@ -374,7 +402,10 @@ export default function App() {
 
   useEffect(() => {
     restore();
-    return () => tunnel.closeAll();
+    return () => {
+      clearTimeout(pendingPromptTimerRef.current);
+      tunnel.closeAll();
+    };
   }, []);
   useEffect(() => {
     const timer = setInterval(() => {
@@ -459,6 +490,14 @@ export default function App() {
       const id = createMessageId();
       const images = chat.images;
       pendingPromptRef.current = { hostId, id, message, images, streamingBehavior };
+      clearTimeout(pendingPromptTimerRef.current);
+      pendingPromptTimerRef.current = setTimeout(() => {
+        const pending = pendingPromptRef.current;
+        if (pending && !tunnelRef.current?.isConnected(pending.hostId)) {
+          clearPendingPrompt(true);
+          stateApi.notice("上一条消息发送超时：设备未连接，请重试");
+        }
+      }, PROMPT_DELIVERY_TIMEOUT_MS);
       stateApi.addMessage({
         id,
         role: "user",
