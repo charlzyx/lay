@@ -1,7 +1,7 @@
 import * as Application from "expo-application";
 import * as FileSystem from "expo-file-system/legacy";
 import * as IntentLauncher from "expo-intent-launcher";
-import { Platform } from "react-native";
+import { Linking, Platform } from "react-native";
 
 export type AppUpdate = {
   version: string;
@@ -79,16 +79,20 @@ function parseGitHubRelease(value: unknown): GitHubRelease | null {
 
 export async function installAppUpdate(update: AppUpdate): Promise<void> {
   if (Platform.OS !== "android") throw new Error("仅 Android 支持 APK 更新");
-  if (!FileSystem.cacheDirectory) throw new Error("无法创建更新下载目录");
-  const target = `${FileSystem.cacheDirectory}lay-${update.version}.apk`;
-  const result = await FileSystem.downloadAsync(update.url, target);
-  if (result.status < 200 || result.status >= 300) {
-    throw new Error(`下载更新失败：${result.status}`);
+  try {
+    if (!FileSystem.cacheDirectory) throw new Error("无法创建更新下载目录");
+    const target = `${FileSystem.cacheDirectory}lay-${update.version}.apk`;
+    const result = await FileSystem.downloadAsync(update.url, target);
+    if (result.status < 200 || result.status >= 300) {
+      throw new Error(`下载更新失败：${result.status}`);
+    }
+    const contentUri = await FileSystem.getContentUriAsync(result.uri);
+    await IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
+      data: contentUri,
+      flags: 1,
+      type: "application/vnd.android.package-archive",
+    });
+  } catch {
+    await Linking.openURL(update.url);
   }
-  const contentUri = await FileSystem.getContentUriAsync(result.uri);
-  await IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
-    data: contentUri,
-    flags: 1,
-    type: "application/vnd.android.package-archive",
-  });
 }
