@@ -51,6 +51,7 @@ type piCommand struct {
 	Type               string          `json:"type"`
 	Message            *string         `json:"message,omitempty"`
 	Images             []piImage       `json:"images,omitempty"`
+	StreamingBehavior  string          `json:"streamingBehavior,omitempty"`
 	Provider           string          `json:"provider,omitempty"`
 	ModelID            string          `json:"modelId,omitempty"`
 	Level              string          `json:"level,omitempty"`
@@ -85,6 +86,9 @@ func parsePiCommand(data []byte) ([]byte, error) {
 		}
 		if command.Provider != "" || command.ModelID != "" || command.Level != "" || command.CustomInstructions != "" {
 			return nil, errors.New("unexpected command fields")
+		}
+		if command.StreamingBehavior != "" && command.StreamingBehavior != "steer" && command.StreamingBehavior != "followUp" {
+			return nil, errors.New("streamingBehavior must be steer or followUp")
 		}
 		if len(command.Images) > piPromptMaxImages {
 			return nil, errors.New("prompt has too many images")

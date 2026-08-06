@@ -449,6 +449,23 @@ func (m *piSessionManager) unarchiveSession(id string) error {
 	return m.save()
 }
 
+func (m *piSessionManager) deleteSession(id string) error {
+	m.mu.Lock()
+	session, ok := m.sessions[id]
+	if !ok {
+		m.mu.Unlock()
+		return errors.New("session not found")
+	}
+	if session.archivedAt.IsZero() {
+		m.mu.Unlock()
+		return errors.New("session is not archived")
+	}
+	delete(m.sessions, id)
+	m.mu.Unlock()
+	session.stop()
+	return m.save()
+}
+
 func (m *piSessionManager) close() {
 	m.mu.Lock()
 	if m.closed {

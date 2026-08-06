@@ -462,7 +462,8 @@ func (s *Store) AckDeviceAuthorization(ctx context.Context, deviceCodeHash []byt
 
 func (s *Store) ListHosts(ctx context.Context, ownerUserID int64) ([]Host, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, owner_user_id, display_name, os, arch, hostname, connector_version, pi_version,
-		created_at, updated_at, last_seen_at, revoked_at FROM hosts WHERE owner_user_id = ? ORDER BY created_at, id`, ownerUserID)
+		created_at, updated_at, last_seen_at, revoked_at FROM hosts
+		WHERE owner_user_id = ? AND revoked_at IS NULL ORDER BY created_at, id`, ownerUserID)
 	if err != nil {
 		return nil, fmt.Errorf("list hosts: %w", err)
 	}

@@ -144,6 +144,12 @@ func (c *Connector) runManagedPiTunnel(socket *clientSocket) {
 			}
 			session, _ := c.piSessions.get(command.SessionID)
 			_ = socket.json(map[string]any{"id": id, "type": "session.unarchived", "session": session.info()})
+		case "session.delete":
+			if deleteErr := c.piSessions.deleteSession(command.SessionID); deleteErr != nil {
+				writeBridgeError(socket, id, sessionErrorCode(deleteErr), deleteErr.Error())
+				continue
+			}
+			_ = socket.json(map[string]any{"id": id, "type": "session.deleted", "sessionId": command.SessionID})
 		case "session.attach":
 			session, ok := c.piSessions.get(command.SessionID)
 			if !ok {
@@ -249,7 +255,7 @@ func parseSessionCommand(data []byte) (sessionCommand, error) {
 		if command.ProjectID == "" || command.SessionID == "" || command.Name != "" || command.Directory != "" || command.Model != "" || command.ThinkingLevel != "" {
 			return command, errors.New("projectId and sessionId are required")
 		}
-	case "session.resume", "session.attach", "session.stop", "session.archive", "session.unarchive":
+	case "session.resume", "session.attach", "session.stop", "session.archive", "session.unarchive", "session.delete":
 		if command.SessionID == "" || command.ProjectID != "" || command.Name != "" || command.Directory != "" || command.Model != "" || command.ThinkingLevel != "" {
 			return command, errors.New("sessionId is required")
 		}
