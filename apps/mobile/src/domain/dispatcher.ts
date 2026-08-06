@@ -1,8 +1,9 @@
 import { createMessageId } from "./id";
 import { parseHistory, reconcileHistory } from "./history";
 import { errorMessage, type InboundMessage, type OutboundMessage } from "./protocol";
+import type { AssistantMessageLike, ToolResultLike } from "./protocol";
 import type { AppState, StateUpdate } from "./state";
-import type { Project, Session } from "./types";
+import type { Project, Session, ToolCall } from "./types";
 
 export type TunnelCmd = { type: "send"; hostId: string; msg: OutboundMessage };
 export type InboundEffect = { updates: StateUpdate[]; tunnelCmds: TunnelCmd[] };
@@ -204,9 +205,10 @@ export function handleInbound(msg: InboundMessage, hostId: string): InboundEffec
       break;
     case "message_update": {
       const delta = msg.assistantMessageEvent;
-      if (delta?.type !== "text_delta" && delta?.type !== "thinking_delta") break;
-      const thinking = delta.type === "thinking_delta";
-      const text = String(delta.delta ?? "");
+      const isText = delta?.type === "text_delta";
+      const isThinking = delta?.type === "thinking_delta";
+      const deltaText = isText || isThinking ? String(delta.delta ?? "") : "";
+      const toolCalls = extractToolCalls(msg.message?.content);
       updates.push((state) => {
         const streamKey = state.chat.streamKey || createMessageId();
         const current = state.chat.messages.find((item) => item.id === streamKey);
@@ -221,8 +223,9 @@ export function handleInbound(msg: InboundMessage, hostId: string): InboundEffec
                 {
                   id: streamKey,
                   role: "assistant",
-                  text: thinking ? "" : text,
-                  reasoning: thinking ? text : undefined,
+                  text: isText ? deltaText : "",
+                  reasoning: isThinking ? deltaText : undefined,
+                  toolCalls: toolCalls.length ? toolCalls : undefined,
                 },
               ],
             },
@@ -235,23 +238,61 @@ export function handleInbound(msg: InboundMessage, hostId: string): InboundEffec
             messages: state.chat.messages.map((item) =>
               item.id !== streamKey
                 ? item
-                : thinking
-                  ? { ...item, reasoning: (item.reasoning || "") + text }
-                  : { ...item, text: item.text + text },
+                : {
+                    ...item,
+                    text: isText ? item.text + deltaText : item.text,
+                    reasoning: isThinking ? (item.reasoning || "") + deltaText : item.reasoning,
+                    toolCalls: toolCalls.length ? toolCalls : item.toolCalls,
+                  },
             ),
           },
         };
       });
       break;
     }
+    case "turn_end":
+      if (msg.toolResults?.length) {
+        const results = msg.toolResults.map((r) => ({
+          toolCallId: String(r.toolCallId ?? ""),
+          toolName: typeof r.toolName === "string" ? r.toolName : undefined,
+          text: extractResultText(r.content),
+          isError: r.isError === true,
+        }));
+        updates.push((state) => {
+          const streamKey = state.chat.streamKey;
+          if (!streamKey) return state;
+          return {
+            ...state,
+            chat: {
+              ...state.chat,
+              messages: state.chat.messages.map((item) =>
+                item.id === streamKey && item.role === "assistant"
+                  ? { ...item, toolResults: [...(item.toolResults || []), ...results] }
+                  : item,
+              ),
+            },
+          };
+        });
+      }
+      break;
     case "agent_settled":
       updates.push((state) => ({
         ...state,
-        chat: { ...state.chat, streaming: false, streamKey: "" },
+        chat: { ...state.chat, streaming: false, streamKey: "", queuedSteering: [], queuedFollowUp: [] },
         conn: { ...state.conn, status: "已连接" },
       }));
       send({ type: "get_messages", id: "history" });
       send({ type: "get_session_stats", id: createMessageId() });
+      break;
+    case "queue_update":
+      updates.push((state) => ({
+        ...state,
+        chat: {
+          ...state.chat,
+          queuedSteering: Array.isArray(msg.steering) ? msg.steering.map(String) : [],
+          queuedFollowUp: Array.isArray(msg.followUp) ? msg.followUp.map(String) : [],
+        },
+      }));
       break;
     case "models.list.result":
       updates.push((state) => ({
@@ -285,6 +326,26 @@ export function handleInbound(msg: InboundMessage, hostId: string): InboundEffec
       notice("会话已停止，可随时恢复");
       send({ type: "projects.list", id: createMessageId() });
       send({ type: "sessions.list", id: createMessageId(), projectId: msg.projectId });
+      break;
+    case "session.deleted":
+      notice("会话已删除");
+      updates.push((state) => {
+        const current = state.hosts.slots[hostId];
+        if (!current) return state;
+        return {
+          ...state,
+          hosts: {
+            ...state.hosts,
+            slots: {
+              ...state.hosts.slots,
+              [hostId]: {
+                ...current,
+                sessions: current.sessions.filter((item) => item.id !== msg.sessionId),
+              },
+            },
+          },
+        };
+      });
       break;
   }
   return { updates, tunnelCmds };
@@ -343,4 +404,27 @@ function removeProjectFromSlot(state: AppState, hostId: string, projectId: strin
       },
     },
   };
+}
+
+function extractToolCalls(content: AssistantMessageLike["content"] | undefined): ToolCall[] {
+  if (!content) return [];
+  const calls: ToolCall[] = [];
+  for (const part of content) {
+    if (part?.type === "toolCall" && typeof part.toolCallId === "string" && typeof part.toolName === "string") {
+      calls.push({
+        toolCallId: part.toolCallId,
+        toolName: part.toolName,
+        input: (part.input && typeof part.input === "object" ? part.input : {}) as Record<string, unknown>,
+      });
+    }
+  }
+  return calls;
+}
+
+function extractResultText(content: ToolResultLike["content"] | undefined): string {
+  if (!content) return "";
+  return content
+    .filter((p): p is { type: string; text?: unknown } => p?.type === "text")
+    .map((p) => String(p.text ?? ""))
+    .join("\n");
 }

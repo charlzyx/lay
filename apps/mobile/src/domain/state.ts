@@ -65,6 +65,8 @@ export type AppState = {
     streaming: boolean;
     compacting: boolean;
     streamKey: string;
+    queuedSteering: string[];
+    queuedFollowUp: string[];
     model: ModelOption | null;
     thinkingLevel: ThinkingLevel | null;
     availableModels: ModelOption[];

@@ -56,10 +56,25 @@ export type PromptImage = { uri: string; data: string; mimeType: string };
 
 export type MessageRole = "user" | "assistant" | "tool" | "system";
 
+export type ToolCall = {
+  toolCallId: string;
+  toolName: string;
+  input: Record<string, unknown>;
+};
+
+export type ToolResult = {
+  toolCallId: string;
+  toolName?: string;
+  text: string;
+  isError?: boolean;
+};
+
 export type ChatMessage = {
   id: string;
   role: MessageRole;
   text: string;
   images?: string[];
   reasoning?: string;
+  toolCalls?: ToolCall[];
+  toolResults?: ToolResult[];
 };

@@ -1,4 +1,4 @@
-import type { ChatMessage } from "./types";
+import type { ChatMessage, ToolCall } from "./types";
 
 export function parseHistory(value: unknown): ChatMessage[] {
   if (!Array.isArray(value)) return [];
@@ -18,24 +18,56 @@ export function parseHistory(value: unknown): ChatMessage[] {
     if (msg.role === "assistant" && Array.isArray(msg.content)) {
       let text = "";
       let reasoning = "";
+      const toolCalls: ToolCall[] = [];
       for (const part of msg.content) {
         if (typeof part !== "object" || part === null) continue;
         const p = part as Record<string, unknown>;
         if (p.type === "text") text += String(p.text || "");
         if (p.type === "thinking") reasoning += String(p.thinking || "");
+        if (p.type === "toolCall") {
+          const toolCallId = typeof p.toolCallId === "string" ? p.toolCallId : "";
+          const toolName = typeof p.toolName === "string" ? p.toolName : "";
+          if (toolCallId && toolName) {
+            toolCalls.push({
+              toolCallId,
+              toolName,
+              input: (p.input && typeof p.input === "object" ? p.input : {}) as Record<string, unknown>,
+            });
+          }
+        }
       }
-      if (text || reasoning) {
-        result.push({ id: key, role: "assistant", text, reasoning: reasoning || undefined });
+      if (text || reasoning || toolCalls.length) {
+        result.push({
+          id: key,
+          role: "assistant",
+          text,
+          reasoning: reasoning || undefined,
+          toolCalls: toolCalls.length ? toolCalls : undefined,
+        });
       }
       const error = typeof msg.errorMessage === "string" ? msg.errorMessage : "";
-      if (!text && !reasoning && error) {
+      if (!text && !reasoning && !toolCalls.length && error) {
         result.push({ id: key, role: "system", text: `模型请求失败：${error}` });
       }
     }
 
     if (msg.role === "toolResult" && Array.isArray(msg.content)) {
       const text = extractText(msg.content);
-      if (text) result.push({ id: key, role: "tool", text });
+      const toolCallId = typeof msg.toolCallId === "string" ? msg.toolCallId : "";
+      const last = result[result.length - 1];
+      if (last?.role === "assistant" && toolCallId) {
+        last.toolResults = [
+          ...(last.toolResults || []),
+          {
+            toolCallId,
+            toolName: typeof msg.toolName === "string" ? msg.toolName : undefined,
+            text,
+            isError: msg.isError === true,
+          },
+        ];
+      } else if (text) {
+        result.push({ id: key, role: "tool", text });
+      }
     }
   }
 

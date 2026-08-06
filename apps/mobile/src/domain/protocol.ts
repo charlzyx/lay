@@ -19,7 +19,8 @@ export type OutboundMessage =
   | { type: "session.archive"; id: string; sessionId: string }
   | { type: "session.unarchive"; id: string; sessionId: string }
   | { type: "session.stop"; id: string; sessionId: string }
-  | { type: "prompt"; id: string; message: string; images: ImagePart[] }
+  | { type: "session.delete"; id: string; sessionId: string }
+  | { type: "prompt"; id: string; message: string; images: ImagePart[]; streamingBehavior?: "steer" | "followUp" }
   | { type: "abort"; id: string }
   | { type: "project.add"; id: string; name: string; directory: string }
   | { type: "get_messages"; id: string }
@@ -59,10 +60,13 @@ export type InboundMessage =
   | { type: "session.archived"; session: Session }
   | { type: "session.unarchived"; session: Session }
   | { type: "session.stopped"; sessionId: string; projectId: string }
+  | { type: "session.deleted"; sessionId: string }
   | { type: "prompt.accepted"; id: string }
   | { type: "agent_start" }
   | { type: "agent_settled" }
-  | { type: "message_update"; assistantMessageEvent?: AssistantDelta }
+  | { type: "queue_update"; steering?: unknown; followUp?: unknown }
+  | { type: "message_update"; assistantMessageEvent?: AssistantDelta; message?: AssistantMessageLike }
+  | { type: "turn_end"; message?: AssistantMessageLike; toolResults?: ToolResultLike[] }
   | {
       type: "response";
       command: string;
@@ -75,8 +79,30 @@ export type InboundMessage =
 
 type AssistantDelta =
   | { type: "text_delta"; delta: unknown }
-  | { type: "thinking_delta"; delta: unknown };
+  | { type: "thinking_delta"; delta: unknown }
+  | { type: "toolcall_start"; contentIndex: number; delta?: unknown }
+  | { type: "toolcall_delta"; contentIndex: number; delta?: unknown }
+  | { type: "toolcall_end"; contentIndex: number; delta?: unknown }
 
+type AssistantContentPart = {
+  type?: string;
+  text?: unknown;
+  thinking?: unknown;
+  toolCallId?: unknown;
+  toolName?: unknown;
+  input?: unknown;
+};
+
+export type AssistantMessageLike = {
+  content?: AssistantContentPart[];
+};
+
+export type ToolResultLike = {
+  toolCallId: unknown;
+  toolName?: unknown;
+  content?: AssistantContentPart[];
+  isError?: unknown;
+};
 export function encode(msg: OutboundMessage): string {
   return JSON.stringify(msg);
 }
