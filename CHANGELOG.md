@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.13 (2026-08-07)
+
+### 改进
+- HTML 预览语法标准化：用 ```html preview 代码块触发预览，h=N 指定预览高度（如 ```html preview h=224），```html 裸代码块不再自动预览
+- 远程文件语法改为 ```html preview @/路径，兼容旧式 ```html@/路径
+- 渲染约定注入同步更新：connector 告知 agent 使用 html preview / html preview @路径 语法输出
+
 ## v0.1.12 (2026-08-06)
 
 ### 新特性

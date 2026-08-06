@@ -16,6 +16,7 @@ import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { alpha, useColors } from "../theme";
 
 const CODE_MAX_HEIGHT = 220;
+const DEFAULT_PREVIEW_HEIGHT = 320;
 
 function isDarkBackground(hex: string): boolean {
   const m = /^#([0-9a-f]{6})$/i.exec(hex);
@@ -44,12 +45,15 @@ export function HtmlPreviewCard({
   text,
   remotePath,
   onFetchRemote,
+  height,
 }: {
   text: string;
   remotePath?: string;
   onFetchRemote?: (path: string) => Promise<string>;
+  height?: number;
 }) {
   const c = useColors();
+  const previewHeight = height ?? DEFAULT_PREVIEW_HEIGHT;
   const insets = useSafeAreaInsets();
   const [view, setView] = useState<"source" | "preview">("preview");
   const [displayText, setDisplayText] = useState(text);
@@ -162,7 +166,7 @@ export function HtmlPreviewCard({
       ) : (
         <View style={styles.previewBody}>
           {status === "loading" && (
-            <View pointerEvents="none" style={styles.loadingOverlay}>
+            <View pointerEvents="none" style={[styles.loadingOverlay, { height: previewHeight }]}>
               <ActivityIndicator color={c.accent} />
             </View>
           )}
@@ -171,7 +175,7 @@ export function HtmlPreviewCard({
             originWhitelist={["*"]}
             javaScriptEnabled
             domStorageEnabled
-            style={styles.webview}
+            style={[styles.webview, { height: previewHeight }]}
             onMessage={handleMessage}
             onLoadEnd={handleLoadEnd}
             onError={handleWebViewError}
@@ -287,12 +291,11 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     top: 0,
-    height: 320,
     alignItems: "center",
     justifyContent: "center",
     zIndex: 2,
   },
-  webview: { height: 320, backgroundColor: "#ffffff" },
+  webview: { backgroundColor: "#ffffff" },
   overlay: { flex: 1 },
   fullscreenActions: {
     position: "absolute",

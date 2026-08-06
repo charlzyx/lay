@@ -8,6 +8,29 @@ import { HtmlPreviewCard } from "./HtmlPreviewCard";
 import { MarkdownTable } from "./MarkdownTable";
 import { MermaidCodeBlock } from "./MermaidCodeBlock";
 
+// 解析 ```html preview h=224 @/path 代码块信息串（兼容旧式 ```html@/path）。
+// preview 关键字或 @path 触发预览；h=N 指定预览高度。
+function parseHtmlFence(language?: string): {
+  height?: number;
+  remotePath?: string;
+} | null {
+  const info = (language ?? "").trim();
+  if (!/^html(\s|@|$)/.test(info)) return null;
+  const tokens = info
+    .replace(/^html/, "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const hasPreview = tokens.includes("preview");
+  const pathTok = tokens.find((t) => t.startsWith("@"));
+  if (!hasPreview && !pathTok) return null;
+  const heightTok = tokens.find((t) => /^h=\d+$/.test(t));
+  return {
+    height: heightTok ? parseInt(heightTok.slice(2), 10) : undefined,
+    remotePath: pathTok ? pathTok.slice(1) : undefined,
+  };
+}
+
 function CodeBlock({ text, language }: { text: string; language?: string }) {
   const c = useColors();
   const copy = useCallback(() => {
@@ -72,12 +95,13 @@ export function Markdown({
     const r = new Renderer();
     r.code = (text: string, language?: string) => {
       if (language === "mermaid") return <MermaidCodeBlock text={text} />;
-      const remoteMatch = /^html@(\S+)$/.exec(language || "");
-      if (language === "html" || remoteMatch) {
+      const parsed = parseHtmlFence(language);
+      if (parsed) {
         return (
           <HtmlPreviewCard
             text={text}
-            remotePath={remoteMatch?.[1]}
+            remotePath={parsed.remotePath}
+            height={parsed.height}
             onFetchRemote={onFetchRemote}
           />
         );

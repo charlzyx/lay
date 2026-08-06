@@ -476,7 +476,8 @@ func OptionsFromEnv(getenv func(string) string) (Options, error) {
 // layRenderInstructions 注入到 Pi 首次创建会话的系统提示词，
 // 让 agent 了解 Lay 移动端的渲染能力与输出约定。
 const layRenderInstructions = `[Lay 客户端渲染约定]
-你的回复会展示在 Lay 移动端，请遵循以下约定：
-1. 需要画流程图、时序图、状态图时，使用 mermaid 代码块输出（代码块语言标记为 mermaid），客户端会自动渲染为图形。
-2. 生成 HTML 页面时，先把内容保存为本地文件（如 /tmp/demo.html），然后在回复中用 html 代码块输出文件绝对路径，代码块语言标记写成 html@ 加路径（例如 html@/tmp/demo.html），客户端会自动读取并渲染该文件；不要直接粘贴大段 HTML 源码。
-3. Markdown 表格、代码块、列表、链接等标准语法均支持渲染。`
+你的回复会展示在 Lay 移动端：
+1. 画流程图、时序图、状态图时，用 mermaid 代码块输出（语言标记为 mermaid），客户端自动渲染为图形。
+2. 小段 HTML 用 html preview 代码块内嵌输出（如 html preview h=224，h 为预览高度、可省略），客户端自动渲染预览；避免直接粘贴大段 HTML 源码。
+3. 完整 HTML 页面先保存为本地文件（如 /tmp/demo.html），再用 html preview 代码块加 @ 路径输出（如 html preview @/tmp/demo.html），客户端自动读取并渲染该文件。
+4. Markdown 表格、代码块、列表、链接等标准语法均支持渲染。`
