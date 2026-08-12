@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.1.17 (2026-08-12)
+
+### ACP 全面化（以 ACP 为标准，不保留历史消息格式）
+- 连接器：ACP agent 改为基于附着会话运行（`session/prompt` / `session/cancel` / `session/load` / `fs/read_text_file`），`session/load` 以 `session/update` 通知回放历史；pi 输出统一翻译为 ACP 通知
+- 移动端：聊天改为 ACP 对话——`initialize` + `session/load` 拉取历史、`session/prompt` 发送消息、`session/update`（`agent_message_chunk`/`agent_thought_chunk`/`tool_call`/`user_message_chunk`）流式渲染、`session/cancel` 停止；移除旧 pi 消息格式（`message_update`/`turn_end`/`agent_settled`/`get_messages` 等）
+- 工作区管理（项目/会话列表/选择）仍走现有 lay 协议，对话以 ACP 为标准
+
+### 说明
+- 已通过 `go test`（连接器翻译/内容块/历史回放单元测试）与 `tsc`（移动端）验证；端到端运行期建议本地联调后再启用
+
 ## v0.1.16 (2026-08-12)
 
 ### 新特性

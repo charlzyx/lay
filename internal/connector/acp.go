@@ -1,20 +1,30 @@
 package connector
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 )
 
-// ACP (Agent Client Protocol) agent 侧实现。
-// lay-connector 通过现有 /v1/data 隧道承载 ACP：接收 ACP 请求（JSON-RPC 2.0），
-// 并把内部 pi (--mode rpc) 的事件翻译为 ACP session/update 通知。
-// 会话与项目管理仍走现有 lay 协议；对话（prompt/流式/取消）走 ACP。
+// ACP (Agent Client Protocol) 对话侧实现。
+// lay-connector 通过现有 /v1/data 隧道承载 ACP，作为 ACP agent：
+// 接收 ACP 请求（JSON-RPC 2.0），并把附着会话的 pi (--mode rpc) 输出
+// 翻译为 ACP session/update 通知。
+//
+// 工作区管理（项目/会话列表/选择）仍走现有 lay 协议；对话（prompt/流式/
+// 取消/历史回放）以 ACP 为标准。
 
 // ---- ACP JSON-RPC 信封 ----
+
+// parseACPMessage 判断一行客户端消息是否为 ACP JSON-RPC 请求/通知。
+func parseACPMessage(data []byte) (acpMessage, bool) {
+	var msg acpMessage
+	if json.Unmarshal(data, &msg) != nil || msg.Method == "" {
+		return msg, false
+	}
+	return msg, true
+}
 
 type acpError struct {
 	Code    int    `json:"code"`
@@ -30,375 +40,38 @@ type acpMessage struct {
 	Error   *acpError       `json:"error,omitempty"`
 }
 
-func acpRequest(id any, method string, params any) ([]byte, error) {
-	return json.Marshal(acpMessage{JSONRPC: "2.0", ID: mustRawID(id), Method: method, Params: mustRaw(params)})
-}
-func acpResponse(id any, result any) ([]byte, error) {
-	return json.Marshal(acpMessage{JSONRPC: "2.0", ID: mustRawID(id), Result: mustRaw(result)})
-}
-func acpNotification(method string, params any) ([]byte, error) {
-	return json.Marshal(acpMessage{JSONRPC: "2.0", Method: method, Params: mustRaw(params)})
-}
-func acpErrorResponse(id any, code int, message string) ([]byte, error) {
-	return json.Marshal(acpMessage{JSONRPC: "2.0", ID: mustRawID(id), Error: &acpError{Code: code, Message: message}})
-}
-
-func mustRawID(id any) json.RawMessage {
-	if id == nil {
-		return nil
-	}
-	b, err := json.Marshal(id)
+func acpResponse(id any, result any) []byte {
+	rb, err := json.Marshal(result)
 	if err != nil {
 		return nil
 	}
-	return b
-}
-func mustRaw(v any) json.RawMessage {
-	if v == nil {
-		return nil
-	}
-	b, err := json.Marshal(v)
+	raw, err := json.Marshal(id)
 	if err != nil {
 		return nil
 	}
+	b, _ := json.Marshal(acpMessage{JSONRPC: "2.0", ID: raw, Result: rb})
 	return b
 }
-
-// ---- ACP 会话 ----
-
-type acpAgent struct {
-	connector *Connector
-	mu        sync.Mutex
-	sessions  map[string]*acpSession
-}
-
-type acpSession struct {
-	id        string
-	directory string
-	model     string
-	process   *piProcess
-
-	mu            sync.Mutex
-	currentPrompt json.RawMessage // 当前 prompt 请求 id（用于结束回包）
-	streaming     bool
-	closed        bool
-}
-
-func (a *acpAgent) get(id string) (*acpSession, bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	s, ok := a.sessions[id]
-	return s, ok
-}
-
-func (a *acpAgent) add(s *acpSession) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.sessions == nil {
-		a.sessions = make(map[string]*acpSession)
+func acpNotification(method string, params any) []byte {
+	pb, err := json.Marshal(params)
+	if err != nil {
+		return nil
 	}
-	a.sessions[s.id] = s
+	b, _ := json.Marshal(acpMessage{JSONRPC: "2.0", Method: method, Params: pb})
+	return b
 }
-
-func (a *acpAgent) remove(id string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	delete(a.sessions, id)
-}
-
-// ---- 顶层隧道处理 ----
-
-// parseACPMessage 判断一行客户端消息是否为 ACP JSON-RPC 请求/通知。
-func parseACPMessage(data []byte) (acpMessage, bool) {
-	var msg acpMessage
-	if json.Unmarshal(data, &msg) != nil || msg.Method == "" {
-		return msg, false
-	}
-	return msg, true
-}
-
-// handleACPMethod 分发一个 ACP 方法（与现有 lay 命令共存于同一隧道）。
-func (c *Connector) handleACPMethod(s *clientSocket, agent *acpAgent, msg acpMessage) {
-	switch msg.Method {
-	case "initialize":
-		c.acpInitialize(s, agent, msg)
-	case "session/new":
-		c.acpSessionNew(s, agent, msg)
-	case "session/prompt":
-		c.acpPrompt(s, agent, msg)
-	case "session/cancel":
-		c.acpCancel(s, agent, msg)
-	case "session/close":
-	c.acpClose(s, agent, msg)
-	case "fs/read_text_file":
-		c.acpReadFile(s, agent, msg)
-	default:
-		if len(msg.ID) > 0 {
-			_ = s.json(acpErrorMessage(msg.ID, -32601, "method not found"))
-		}
-	}
-}
-
 func acpErrorMessage(id json.RawMessage, code int, message string) []byte {
 	b, _ := json.Marshal(acpMessage{JSONRPC: "2.0", ID: id, Error: &acpError{Code: code, Message: message}})
 	return b
 }
 
-// ---- initialize ----
+// ---- ACP 内容块 ----
 
-func (c *Connector) acpInitialize(s *clientSocket, agent *acpAgent, msg acpMessage) {
-	if len(msg.ID) == 0 {
-		return
-	}
-	// 能力协商：ACP 协议版本 1。
-	result := map[string]any{
-		"protocolVersion": 1,
-		"agentCapabilities": map[string]any{
-			"loadSession": true,
-			"promptCapabilities": map[string]any{
-				"image": true,
-				"audio": false,
-				"embeddedContext": false,
-			},
-			"sessionCapabilities": map[string]any{
-				"list":   true,
-				"resume": true,
-				"close":  true,
-			},
-		},
-		"agentInfo": map[string]any{
-			"name":    "lay-connector (pi)",
-			"version": "0.1",
-		},
-	}
-	_ = s.json(acpResponseMessage(msg.ID, result))
-}
-
-// ---- session/new ----
-
-type acpNewSessionParams struct {
-	Cwd            string `json:"cwd"`
-	AdditionalDirs []string `json:"additionalDirectories,omitempty"`
-}
-
-func (c *Connector) acpSessionNew(s *clientSocket, agent *acpAgent, msg acpMessage) {
-	if len(msg.ID) == 0 {
-		return
-	}
-	var params acpNewSessionParams
-	if err := json.Unmarshal(msg.Params, &params); err != nil || params.Cwd == "" {
-		_ = s.json(acpErrorMessage(msg.ID, -32602, "cwd is required"))
-		return
-	}
-	resolved, err := validateDirectory(params.Cwd)
-	if err != nil {
-		_ = s.json(acpErrorMessage(msg.ID, -32000, err.Error()))
-		return
-	}
-	id := randomID()
-	process, err := startPiProcess(context.Background(), c.opts.PiExecutable, resolved, c.opts.PiModel, id, "", layRenderInstructions)
-	if err != nil {
-		_ = s.json(acpErrorMessage(msg.ID, -32000, fmt.Sprintf("start pi: %v", err)))
-		return
-	}
-	sess := &acpSession{id: id, directory: resolved, model: c.opts.PiModel, process: process}
-	agent.add(sess)
-	_ = s.json(acpResponseMessage(msg.ID, map[string]any{"sessionId": id}))
-	// 后台读取 pi 输出并翻译为 ACP 通知
-	go c.acpReadOutput(s, agent, sess)
-}
-
-// ---- session/prompt ----
-
-type acpPromptParams struct {
-	SessionID string            `json:"sessionId"`
-	Prompt    []acpContentBlock `json:"prompt"`
-}
-
-// ACP ContentBlock：文本与图片（data/mimeType 在顶层，与 MCP 结构兼容）。
 type acpContentBlock struct {
 	Type     string `json:"type"`
 	Text     string `json:"text,omitempty"`
 	Data     string `json:"data,omitempty"`
 	MimeType string `json:"mimeType,omitempty"`
-}
-
-func (c *Connector) acpPrompt(s *clientSocket, agent *acpAgent, msg acpMessage) {
-	if len(msg.ID) == 0 {
-		return
-	}
-	var params acpPromptParams
-	if err := json.Unmarshal(msg.Params, &params); err != nil || params.SessionID == "" {
-		_ = s.json(acpErrorMessage(msg.ID, -32602, "sessionId is required"))
-		return
-	}
-	sess, ok := agent.get(params.SessionID)
-	if !ok {
-		_ = s.json(acpErrorMessage(msg.ID, -32001, "session not found"))
-		return
-	}
-	// 把 ACP ContentBlock 转成 pi prompt。
-	text, images, err := blocksToPiPrompt(params.Prompt)
-	if err != nil {
-		_ = s.json(acpErrorMessage(msg.ID, -32602, err.Error()))
-		return
-	}
-	sess.mu.Lock()
-	if sess.streaming {
-		sess.mu.Unlock()
-		_ = s.json(acpErrorMessage(msg.ID, -32002, "session is busy streaming"))
-		return
-	}
-	sess.streaming = true
-	sess.currentPrompt = msg.ID
-	sess.mu.Unlock()
-
-	command := piCommand{ID: msg.ID, Type: "prompt", Message: &text, Images: images}
-	parsed, err := json.Marshal(command)
-	if err != nil {
-		sess.endStreaming()
-		_ = s.json(acpErrorMessage(msg.ID, -32603, "internal error"))
-		return
-	}
-	if err := sess.process.writeJSON(parsed); err != nil {
-		sess.endStreaming()
-		_ = s.json(acpErrorMessage(msg.ID, -32000, fmt.Sprintf("write pi: %v", err)))
-		return
-	}
-}
-
-// ---- session/cancel ----
-
-func (c *Connector) acpCancel(s *clientSocket, agent *acpAgent, msg acpMessage) {
-	var params struct {
-		SessionID string `json:"sessionId"`
-	}
-	if json.Unmarshal(msg.Params, &params) != nil || params.SessionID == "" {
-		if len(msg.ID) > 0 {
-			_ = s.json(acpErrorMessage(msg.ID, -32602, "sessionId is required"))
-		}
-		return
-	}
-	sess, ok := agent.get(params.SessionID)
-	if !ok {
-		if len(msg.ID) > 0 {
-			_ = s.json(acpErrorMessage(msg.ID, -32001, "session not found"))
-		}
-		return
-	}
-	abort, _ := json.Marshal(piCommand{Type: "abort"})
-	_ = sess.process.writeJSON(abort)
-	if len(msg.ID) > 0 {
-		_ = s.json(acpResponseMessage(msg.ID, map[string]any{"stopReason": "cancelled"}))
-	}
-}
-
-// ---- session/close ----
-
-func (c *Connector) acpClose(s *clientSocket, agent *acpAgent, msg acpMessage) {
-	var params struct {
-		SessionID string `json:"sessionId"`
-	}
-	_ = json.Unmarshal(msg.Params, &params)
-	if params.SessionID != "" {
-		if sess, ok := agent.get(params.SessionID); ok {
-			sess.close()
-			agent.remove(params.SessionID)
-		}
-	}
-	if len(msg.ID) > 0 {
-		_ = s.json(acpResponseMessage(msg.ID, map[string]any{}))
-	}
-}
-
-// ---- fs/read_text_file ----
-
-func (c *Connector) acpReadFile(s *clientSocket, agent *acpAgent, msg acpMessage) {
-	if len(msg.ID) == 0 {
-		return
-	}
-	var params struct {
-		URI       string `json:"uri"`
-		SessionID string `json:"sessionId"`
-	}
-	if err := json.Unmarshal(msg.Params, &params); err != nil || params.URI == "" {
-		_ = s.json(acpErrorMessage(msg.ID, -32602, "uri is required"))
-		return
-	}
-	path := strings.TrimPrefix(params.URI, "file://")
-	content, err := readRemoteTextFile(path)
-	if err != nil {
-		_ = s.json(acpErrorMessage(msg.ID, -32000, err.Error()))
-		return
-	}
-	_ = s.json(acpResponseMessage(msg.ID, map[string]any{
-		"uri":  params.URI,
-		"text": content,
-	}))
-}
-
-// ---- 读取 pi 输出并翻译为 ACP 通知 ----
-
-func (c *Connector) acpReadOutput(s *clientSocket, agent *acpAgent, sess *acpSession) {
-	reader := newLFJSONReader(sess.process.stdout, piRPCMaxLine)
-	for {
-		line, err := reader.next()
-		if err != nil {
-			break
-		}
-		notifications, done, stopReason := translatePiLine(sess.id, line, sess.currentPromptID())
-		for _, n := range notifications {
-			_ = s.json(acpNotificationMessage("session/update", n))
-		}
-		if done {
-			promptID := sess.takeCurrentPrompt()
-			sess.endStreaming()
-			if len(promptID) > 0 {
-				_ = s.json(acpResponseMessage(promptID, map[string]any{"stopReason": stopReason}))
-			}
-		}
-	}
-	<-sess.process.waitDone
-	sess.mu.Lock()
-	sess.closed = true
-	sess.mu.Unlock()
-}
-
-// ---- 工具函数 ----
-
-func (s *acpSession) currentPromptID() json.RawMessage {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.currentPrompt
-}
-func (s *acpSession) takeCurrentPrompt() json.RawMessage {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	id := s.currentPrompt
-	s.currentPrompt = nil
-	return id
-}
-func (s *acpSession) endStreaming() {
-	s.mu.Lock()
-	s.streaming = false
-	s.mu.Unlock()
-}
-func (s *acpSession) close() {
-	s.mu.Lock()
-	if s.process != nil && !s.closed {
-		s.process.close()
-	}
-	s.closed = true
-	s.mu.Unlock()
-}
-
-func acpResponseMessage(id json.RawMessage, result any) []byte {
-	b, _ := acpResponse(id, result)
-	return b
-}
-func acpNotificationMessage(method string, params any) []byte {
-	b, _ := acpNotification(method, params)
-	return b
 }
 
 // blocksToPiPrompt 把 ACP 的 ContentBlock 数组转成 pi 的 prompt 文本与图片。
@@ -428,9 +101,11 @@ func blocksToPiPrompt(blocks []acpContentBlock) (string, []piImage, error) {
 	return text.String(), images, nil
 }
 
-// translatePiLine 把一行 pi RPC 输出翻译为一个或多个 ACP session/update 通知参数。
-// 返回 (notifications, promptDone, stopReason)。promptDone 表示当前 prompt 轮次已结束。
-func translatePiLine(sessionID string, line []byte, promptID json.RawMessage) ([]map[string]any, bool, string) {
+// ---- pi 事件 → ACP 通知 ----
+
+// piLineToACP 把一行 pi RPC 输出翻译为 ACP session/update 通知参数列表。
+// 返回 (notifications, promptDone, stopReason)。
+func piLineToACP(sessionID string, line []byte, messageID string) ([]map[string]any, bool, string) {
 	var event struct {
 		Type    string `json:"type"`
 		Command string `json:"command"`
@@ -438,13 +113,6 @@ func translatePiLine(sessionID string, line []byte, promptID json.RawMessage) ([
 	}
 	if err := json.Unmarshal(line, &event); err != nil {
 		return nil, false, ""
-	}
-	messageID := ""
-	if len(promptID) > 0 {
-		_ = json.Unmarshal(promptID, &messageID)
-	}
-	if messageID == "" {
-		messageID = "turn"
 	}
 	switch event.Type {
 	case "agent_settled":
@@ -456,7 +124,6 @@ func translatePiLine(sessionID string, line []byte, promptID json.RawMessage) ([
 				Delta       any    `json:"delta"`
 				ToolCallID  string `json:"toolCallId"`
 				ToolName    string `json:"toolName"`
-				ContentIndex int   `json:"contentIndex"`
 			} `json:"assistantMessageEvent"`
 		}
 		if json.Unmarshal(line, &mu) != nil || mu.AssistantMessageEvent == nil {
@@ -499,9 +166,193 @@ func strOr(v any) string {
 	switch t := v.(type) {
 	case string:
 		return t
-	case json.Number:
-		return t.String()
 	default:
 		return fmt.Sprintf("%v", t)
 	}
+}
+
+// piHistoryToACP 把 pi get_messages 返回的历史翻译为一组 ACP session/update 通知。
+func piHistoryToACP(sessionID string, rawMessages []json.RawMessage) []map[string]any {
+	var out []map[string]any
+	for index, raw := range rawMessages {
+		var msg struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+			ToolCallID string      `json:"toolCallId"`
+			ToolName  string       `json:"toolName"`
+			IsError   bool         `json:"isError"`
+		}
+		if json.Unmarshal(raw, &msg) != nil {
+			continue
+		}
+		messageID := fmt.Sprintf("history-%d", index)
+		switch msg.Role {
+		case "user":
+			for _, part := range historyContentParts(msg.Content) {
+				if part.Type == "text" {
+					out = append(out, acpUpdate(sessionID, "user_message_chunk", messageID, map[string]any{"type": "text", "text": part.Text}))
+				}
+			}
+		case "assistant":
+			for _, part := range historyContentParts(msg.Content) {
+				switch part.Type {
+				case "text":
+					out = append(out, acpUpdate(sessionID, "agent_message_chunk", messageID, map[string]any{"type": "text", "text": part.Text}))
+				case "thinking":
+					out = append(out, acpUpdate(sessionID, "agent_thought_chunk", messageID, map[string]any{"type": "text", "text": part.Text}))
+				case "toolCall":
+					out = append(out, acpUpdate(sessionID, "tool_call", messageID, map[string]any{"toolCallId": part.ToolCallID, "title": part.ToolName, "kind": "other", "status": "completed"}))
+				}
+			}
+		}
+	}
+	return out
+}
+
+type historyPart struct {
+	Type       string `json:"type"`
+	Text       string `json:"text"`
+	Thinking   string `json:"thinking"`
+	ToolCallID string `json:"toolCallId"`
+	ToolName   string `json:"toolName"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+}
+
+func historyContentParts(content json.RawMessage) []historyPart {
+	var parts []historyPart
+	if json.Unmarshal(content, &parts) != nil {
+		return nil
+	}
+	// toolCall 结构兼容 id/name 与 toolCallId/toolName 两种命名
+	for i := range parts {
+		if parts[i].Type == "toolCall" {
+			if parts[i].ToolCallID == "" {
+				parts[i].ToolCallID = parts[i].ID
+			}
+			if parts[i].ToolName == "" {
+				parts[i].ToolName = parts[i].Name
+			}
+		}
+	}
+	return parts
+}
+
+// ---- ACP 方法分发（基于附着会话） ----
+
+// handleACPMethod 分发一个 ACP 方法。attached 为当前附着的 lay 会话（可为 nil）。
+func (c *Connector) handleACPMethod(socket *clientSocket, attached *managedPiSession, msg acpMessage) {
+	switch msg.Method {
+	case "initialize":
+		c.acpInitialize(socket, msg)
+	case "session/prompt":
+		c.acpPrompt(socket, attached, msg)
+	case "session/cancel":
+		c.acpCancel(socket, attached, msg)
+	case "session/load":
+		c.acpLoad(socket, attached, msg)
+	case "fs/read_text_file":
+		c.acpReadFile(socket, msg)
+	default:
+		if len(msg.ID) > 0 {
+			_ = socket.write(1, acpErrorMessage(msg.ID, -32601, "method not found"))
+		}
+	}
+}
+
+func (c *Connector) acpInitialize(socket *clientSocket, msg acpMessage) {
+	if len(msg.ID) == 0 {
+		return
+	}
+	_ = socket.write(1, acpResponse(msg.ID, map[string]any{
+		"protocolVersion": 1,
+		"agentCapabilities": map[string]any{
+			"loadSession": true,
+			"promptCapabilities": map[string]any{
+				"image": true,
+			},
+			"sessionCapabilities": map[string]any{
+				"resume": true,
+				"close":  true,
+			},
+		},
+		"agentInfo": map[string]any{"name": "lay-connector (pi)", "version": "0.1"},
+	}))
+}
+
+// acpPrompt 发送 prompt 到附着会话。
+func (c *Connector) acpPrompt(socket *clientSocket, attached *managedPiSession, msg acpMessage) {
+	if len(msg.ID) == 0 || attached == nil {
+		return
+	}
+	var params struct {
+		Prompt []acpContentBlock `json:"prompt"`
+	}
+	if json.Unmarshal(msg.Params, &params) != nil {
+		_ = socket.write(1, acpErrorMessage(msg.ID, -32602, "invalid params"))
+		return
+	}
+	text, images, err := blocksToPiPrompt(params.Prompt)
+	if err != nil {
+		_ = socket.write(1, acpErrorMessage(msg.ID, -32602, err.Error()))
+		return
+	}
+	attached.beginPrompt(msg.ID)
+	command := piCommand{ID: msg.ID, Type: "prompt", Message: &text, Images: images}
+	parsed, _ := json.Marshal(command)
+	if writeErr := attached.write(parsed); writeErr != nil {
+		attached.endPrompt(msg.ID)
+		_ = socket.write(1, acpErrorMessage(msg.ID, -32000, writeErr.Error()))
+		return
+	}
+}
+
+// acpCancel 取消附着会话当前生成。
+func (c *Connector) acpCancel(socket *clientSocket, attached *managedPiSession, msg acpMessage) {
+	if attached == nil {
+		if len(msg.ID) > 0 {
+			_ = socket.write(1, acpErrorMessage(msg.ID, -32001, "session not found"))
+		}
+		return
+	}
+	abort, _ := json.Marshal(piCommand{Type: "abort"})
+	_ = attached.write(abort)
+	if len(msg.ID) > 0 {
+		_ = socket.write(1, acpResponse(msg.ID, map[string]any{"stopReason": "cancelled"}))
+	}
+}
+
+// acpLoad 请求历史：向 pi 发送 get_messages，响应到达时以 session/update 回放。
+func (c *Connector) acpLoad(socket *clientSocket, attached *managedPiSession, msg acpMessage) {
+	if len(msg.ID) == 0 || attached == nil {
+		return
+	}
+	attached.beginLoad(msg.ID)
+	getMessages, _ := json.Marshal(piCommand{Type: "get_messages", ID: msg.ID})
+	if writeErr := attached.write(getMessages); writeErr != nil {
+		attached.endLoad(msg.ID)
+		_ = socket.write(1, acpErrorMessage(msg.ID, -32000, writeErr.Error()))
+		return
+	}
+}
+
+// acpReadFile 读取远程文本文件。
+func (c *Connector) acpReadFile(socket *clientSocket, msg acpMessage) {
+	if len(msg.ID) == 0 {
+		return
+	}
+	var params struct {
+		URI string `json:"uri"`
+	}
+	if json.Unmarshal(msg.Params, &params) != nil || params.URI == "" {
+		_ = socket.write(1, acpErrorMessage(msg.ID, -32602, "uri is required"))
+		return
+	}
+	path := strings.TrimPrefix(params.URI, "file://")
+	content, err := readRemoteTextFile(path)
+	if err != nil {
+		_ = socket.write(1, acpErrorMessage(msg.ID, -32000, err.Error()))
+		return
+	}
+	_ = socket.write(1, acpResponse(msg.ID, map[string]any{"uri": params.URI, "text": content}))
 }

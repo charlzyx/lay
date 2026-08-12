@@ -1,6 +1,8 @@
 // ACP (Agent Client Protocol) 客户端侧：构建 ACP JSON-RPC 请求，并解析 session/update 通知。
 // 与 lay-connector 的 ACP agent 侧配合，承载会话对话（prompt / 流式 / 取消）。
 
+import type { ChatMessage } from "./types";
+
 export type AcpContentBlock =
   | { type: "text"; text: string }
   | { type: "image"; data: string; mimeType?: string };
@@ -14,7 +16,8 @@ export type AcpUpdate =
       toolCallId: string;
       title?: string;
       status?: string;
-    };
+    }
+  | { sessionUpdate: "user_message_chunk"; messageId?: string; text: string };
 
 function encode(params: unknown): string {
   return JSON.stringify(params);
@@ -38,6 +41,10 @@ export function acpInitialize(id: string | number): string {
 
 export function acpSessionNew(id: string | number, cwd: string): string {
   return acpRequest(id, "session/new", { cwd });
+}
+
+export function acpSessionLoad(id: string | number, sessionId: string): string {
+  return acpRequest(id, "session/load", { sessionId });
 }
 
 export function acpSessionClose(id: string | number, sessionId: string): string {
@@ -86,6 +93,11 @@ export function parseAcpSessionUpdate(
         update: { sessionUpdate, messageId, text: String(content.text ?? "") },
       };
     case "agent_thought_chunk":
+      return {
+        sessionId: String(params.sessionId ?? ""),
+        update: { sessionUpdate, messageId, text: String(content.text ?? "") },
+      };
+    case "user_message_chunk":
       return {
         sessionId: String(params.sessionId ?? ""),
         update: { sessionUpdate, messageId, text: String(content.text ?? "") },
@@ -142,3 +154,45 @@ export function parseAcpResult(
 }
 
 export const acpEncode = encode;
+
+/** 把一条 session/update 合并进历史消息列表（按 messageId 分组）。 */
+export function acpHistoryMerge(history: ChatMessage[], update: AcpUpdate): ChatMessage[] {
+  const id = update.messageId || "msg";
+  const idx = history.findIndex((m) => m.id === id);
+  const fresh: ChatMessage = {
+    id,
+    role: update.sessionUpdate === "user_message_chunk" ? "user" : "assistant",
+    text: "",
+  };
+  if (idx < 0) {
+    if (update.sessionUpdate === "user_message_chunk" || update.sessionUpdate === "agent_message_chunk") {
+      fresh.text = update.text;
+    } else if (update.sessionUpdate === "agent_thought_chunk") {
+      fresh.reasoning = update.text;
+    } else if (update.sessionUpdate === "tool_call") {
+      fresh.toolCalls = [
+        { toolCallId: update.toolCallId, toolName: update.title ?? "tool", input: {} },
+      ];
+    }
+    return [...history, fresh];
+  }
+  return history.map((m) => {
+    if (m.id !== id) return m;
+    if (update.sessionUpdate === "user_message_chunk" || update.sessionUpdate === "agent_message_chunk") {
+      return { ...m, text: m.text + update.text };
+    }
+    if (update.sessionUpdate === "agent_thought_chunk") {
+      return { ...m, reasoning: (m.reasoning || "") + update.text };
+    }
+    if (update.sessionUpdate === "tool_call") {
+      return {
+        ...m,
+        toolCalls: [
+          ...(m.toolCalls || []),
+          { toolCallId: update.toolCallId, toolName: update.title ?? "tool", input: {} },
+        ],
+      };
+    }
+    return m;
+  });
+}

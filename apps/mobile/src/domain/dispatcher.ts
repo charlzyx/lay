@@ -207,7 +207,7 @@ export function handleInbound(msg: InboundMessage, hostId: string): InboundEffec
         },
         conn: { ...state.conn, status: "已连接", notice: "" },
       }));
-      send({ type: "get_messages", id: "history" });
+      // 历史以 ACP 拉取（session/load），不再使用 lay get_messages。
       send({ type: "get_state", id: createMessageId() });
       send({ type: "get_available_models", id: createMessageId() });
       send({ type: "get_available_thinking_levels", id: createMessageId() });

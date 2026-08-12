@@ -72,6 +72,18 @@ export function useTunnel({ onMessage, onError, onClose }: TunnelOptions) {
     }
   }, []);
 
+  // 发送原始 ACP JSON 字符串（ACP 请求/通知不走 lay 信封）。
+  const sendRaw = useCallback((hostId: string, jsonString: string) => {
+    const entry = sockets.current.get(hostId);
+    if (!entry?.ready || entry.socket.readyState !== WebSocket.OPEN) return false;
+    try {
+      entry.socket.send(jsonString);
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
   const closeAll = useCallback(() => {
     sockets.current.forEach(({ socket }) => socket.close());
     sockets.current.clear();
@@ -82,5 +94,5 @@ export function useTunnel({ onMessage, onError, onClose }: TunnelOptions) {
     return entry?.ready === true && entry.socket.readyState === WebSocket.OPEN;
   }, []);
 
-  return { connect, reconnect, disconnect, send, closeAll, isConnected };
+  return { connect, reconnect, disconnect, send, sendRaw, closeAll, isConnected };
 }

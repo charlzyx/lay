@@ -29,6 +29,16 @@ import { Projects } from "./src/components/Projects";
 import { Sessions } from "./src/components/Sessions";
 import { handleInbound } from "./src/domain/dispatcher";
 import { createMessageId } from "./src/domain/id";
+import {
+  acpCancel,
+  acpHistoryMerge,
+  acpInitialize,
+  acpPrompt,
+  acpSessionLoad,
+  parseAcpSessionUpdate,
+  type AcpContentBlock,
+  type AcpUpdate,
+} from "./src/domain/acp";
 import type { InboundMessage } from "./src/domain/protocol";
 import type {
   ChatMessage,
@@ -105,6 +115,9 @@ export default function App() {
   const [refreshingProjects, setRefreshingProjects] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<AppUpdate | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const acpHistoryRef = useRef<ChatMessage[]>([]);
+  const acpLoadingRef = useRef(false);
+  const acpSessionIdRef = useRef("");
   authRef.current = auth;
   relayRef.current = relay;
   hostsRef.current = hosts.list;
@@ -144,7 +157,65 @@ export default function App() {
     [],
   );
 
+  // 处理 ACP session/update：历史回放或流式输出
+  const applyAcpUpdate = useCallback(
+    (hostId: string, parsed: { sessionId: string; update: AcpUpdate }) => {
+      const { update } = parsed;
+      if (acpLoadingRef.current) {
+        acpHistoryRef.current = acpHistoryMerge(acpHistoryRef.current, update);
+        stateApi.chatMessages([...acpHistoryRef.current]);
+        return;
+      }
+      if (update.sessionUpdate === "agent_message_chunk") stateApi.appendDelta(update.text, false);
+      else if (update.sessionUpdate === "agent_thought_chunk") stateApi.appendDelta(update.text, true);
+      else if (update.sessionUpdate === "tool_call")
+        stateApi.appendToolCall({
+          toolCallId: update.toolCallId,
+          toolName: update.title || "tool",
+          input: {},
+        });
+    },
+    [stateApi],
+  );
+
+  // 进入会话后通过 ACP 拉取历史（initialize + session/load）
+  const startAcpLoad = useCallback(
+    (hostId: string, sessionId: string) => {
+      acpSessionIdRef.current = sessionId;
+      acpLoadingRef.current = true;
+      acpHistoryRef.current = [];
+      stateApi.loadingHistory(true);
+      const t = tunnelRef.current;
+      t?.sendRaw(hostId, acpInitialize(createMessageId()));
+      t?.sendRaw(hostId, acpSessionLoad(createMessageId(), sessionId));
+    },
+    [stateApi],
+  );
+
   const handleMessage = useCallback((hostId: string, msg: InboundMessage) => {
+    const raw = msg as unknown as Record<string, unknown>;
+    // ACP session/update 通知
+    if (raw.method === "session/update") {
+      const parsed = parseAcpSessionUpdate(JSON.stringify(msg));
+      if (parsed) applyAcpUpdate(hostId, parsed);
+      return;
+    }
+    // ACP 响应（result）
+    if (raw.method === undefined && typeof raw.result === "object" && raw.result !== null) {
+      const result = raw.result as Record<string, unknown>;
+      if (typeof result.stopReason === "string") {
+        stateApi.streaming(false);
+        return;
+      }
+      if (result.sessionId !== undefined) {
+        // session/load 完成：应用已回放的历史
+        acpLoadingRef.current = false;
+        stateApi.chatMessages([...acpHistoryRef.current]);
+        acpHistoryRef.current = [];
+        stateApi.loadingHistory(false);
+        return;
+      }
+    }
     if (__DEV__) {
       if (msg.type === "models.list.result") console.log(`[lay] models.list.result host=${hostId} models=${msg.models.length}`);
       if (msg.type === "bridge.error") console.log(`[lay] bridge.error host=${hostId} code=${String((msg as { code?: unknown }).code ?? "")} msg=${String((msg as { message?: unknown }).message ?? "")}`);
@@ -222,25 +293,28 @@ export default function App() {
     }
     if (msg.type === "session.attached") {
       setSessionAttached(true);
+      startAcpLoad(hostId, msg.session.id);
       const pendingPrompt = pendingPromptRef.current;
-      if (
-        pendingPrompt?.hostId === hostId &&
-        tunnelRef.current?.send(hostId, {
-          type: "prompt",
-          id: pendingPrompt.id,
-          message: pendingPrompt.message,
-          images: pendingPrompt.images.map(({ data, mimeType }) => ({
+      if (pendingPrompt?.hostId === hostId && activeSessionRef.current) {
+        stateApi.streaming(true);
+        const blocks: AcpContentBlock[] = [
+          { type: "text", text: pendingPrompt.message },
+          ...pendingPrompt.images.map(({ data, mimeType }): AcpContentBlock => ({
             type: "image",
             data,
-            mimeType,
+            mimeType: mimeType || "image/jpeg",
           })),
-          streamingBehavior: pendingPrompt.streamingBehavior,
-        })
-      ) {
-        stateApi.notice("消息正在送达 Pi…");
-      } else if (pendingPrompt?.hostId === hostId) {
-        clearPendingPrompt(true);
-        stateApi.notice("上一条消息发送失败，请重试");
+        ];
+        if (
+          !tunnelRef.current?.sendRaw(
+            hostId,
+            acpPrompt(pendingPrompt.id, activeSessionRef.current.id, blocks),
+          )
+        ) {
+          clearPendingPrompt(true);
+          stateApi.streaming(false);
+          stateApi.notice("上一条消息发送失败，请重试");
+        }
       }
     }
     if (msg.type === "prompt.accepted") {
@@ -558,19 +632,21 @@ export default function App() {
       }
       stateApi.chatInput(explicitText ? chat.input : "");
       stateApi.chatImages(explicitText ? chat.images : []);
-      if (tunnel.isConnected(hostId) && sessionAttached) {
-        if (
-          tunnel.send(hostId, {
-            type: "prompt",
-            id,
-            message,
-            images: images.map(({ data, mimeType }) => ({ type: "image", data, mimeType })),
-            streamingBehavior,
-          })
-        ) {
-          stateApi.notice("消息正在送达 Pi…");
+      if (tunnel.isConnected(hostId) && sessionAttached && activeSessionRef.current) {
+        stateApi.streaming(true);
+        const blocks: AcpContentBlock[] = [
+          { type: "text", text: message },
+          ...images.map(({ data, mimeType }): AcpContentBlock => ({
+            type: "image",
+            data,
+            mimeType: mimeType || "image/jpeg",
+          })),
+        ];
+        if (tunnel.sendRaw(hostId, acpPrompt(id, activeSessionRef.current.id, blocks))) {
+          stateApi.notice("消息正在送达…");
           return;
         }
+        stateApi.streaming(false);
       }
 
       const host = hostsRef.current.find((item) => item.id === hostId);
@@ -1073,7 +1149,12 @@ export default function App() {
             }
             onSend={sendMessage}
             onStop={() =>
-              tunnel.send(activeHostRef.current, { type: "abort", id: createMessageId() })
+              activeHostRef.current &&
+              activeSessionRef.current &&
+              tunnel.sendRaw(
+                activeHostRef.current,
+                acpCancel(activeSessionRef.current.id),
+              )
             }
             onInsertMessage={(message) => sendMessage("steer", message.text, message.id)}
             onFetchRemote={fetchRemoteHtml}

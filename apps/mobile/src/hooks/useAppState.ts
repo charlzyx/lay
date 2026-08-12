@@ -8,6 +8,7 @@ import type {
   PromptImage,
   Session,
   ThinkingLevel,
+  ToolCall,
   User,
 } from "../domain/types";
 import { createMessageId } from "../domain/id";
@@ -196,6 +197,8 @@ export function useAppState(relayUrl: string) {
         update((current) => ({ ...current, chat: { ...current.chat, images } })),
       chatCompacting: (compacting: boolean) =>
         update((current) => ({ ...current, chat: { ...current.chat, compacting } })),
+      loadingHistory: (loadingHistory: boolean) =>
+        update((current) => ({ ...current, chat: { ...current.chat, loadingHistory } })),
       chatMessages: (messages: ChatMessage[]) =>
         update((current) => ({ ...current, chat: { ...current.chat, messages } })),
       // 仅当当前消息为空时才应用缓存，避免慢速的 AsyncStorage 读取覆盖
@@ -279,6 +282,34 @@ export function useAppState(relayUrl: string) {
                   : thinking
                     ? { ...item, reasoning: (item.reasoning || "") + delta }
                     : { ...item, text: item.text + delta },
+              ),
+            },
+          };
+        }),
+      appendToolCall: (toolCall: ToolCall) =>
+        update((current) => {
+          const streamKey = current.chat.streamKey || createMessageId();
+          const message = current.chat.messages.find((item) => item.id === streamKey);
+          const next = [...(message?.toolCalls || []), toolCall];
+          if (!message)
+            return {
+              ...current,
+              chat: {
+                ...current.chat,
+                streamKey,
+                messages: [
+                  ...current.chat.messages,
+                  { id: streamKey, role: "assistant", text: "", toolCalls: [toolCall] },
+                ],
+              },
+            };
+          return {
+            ...current,
+            chat: {
+              ...current.chat,
+              streamKey,
+              messages: current.chat.messages.map((item) =>
+                item.id !== streamKey ? item : { ...item, toolCalls: next },
               ),
             },
           };

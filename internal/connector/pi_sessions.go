@@ -74,6 +74,10 @@ type managedPiSession struct {
 	idleTimer           *time.Timer
 	acceptedPromptIDs   map[string]struct{}
 	acceptedPromptOrder []string
+
+	acpMode         bool
+	currentPromptID json.RawMessage
+	currentLoadID   json.RawMessage
 }
 
 type piSessionInfo struct {
@@ -609,11 +613,97 @@ func (s *managedPiSession) publish(process *piProcess, line []byte) {
 	s.lastActivity = time.Now()
 	s.resetIdleTimerLocked(process)
 	socket := s.attached
+	acpMode := s.acpMode
+	promptID := s.currentPromptID
+	loadID := s.currentLoadID
 	s.mu.Unlock()
 	s.updateFromPiResponse(line)
+	if socket == nil {
+		return
+	}
+	if acpMode {
+		s.publishACP(socket, line, promptID, loadID)
+		return
+	}
 	line = boundedHistoryResponse(line)
-	if socket != nil && socket.write(1, line) != nil {
+	if socket.write(1, line) != nil {
 		s.detach(socket)
+	}
+}
+
+// publishACP 在 ACP 模式下把 pi 输出翻译为 ACP session/update 通知，
+// 并在 get_messages 响应/agent_settled 时回包 session/load 与 session/prompt。
+func (s *managedPiSession) publishACP(socket *clientSocket, line []byte, promptID, loadID json.RawMessage) {
+	var event struct {
+		Type    string `json:"type"`
+		Command string `json:"command"`
+		Success bool   `json:"success"`
+		Data    struct {
+			Messages []json.RawMessage `json:"messages"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(line, &event) != nil {
+		return
+	}
+	// get_messages 响应 → 以 session/update 回放历史，并回包 session/load。
+	if event.Type == "response" && event.Command == "get_messages" && event.Success {
+		for _, n := range piHistoryToACP(s.id, event.Data.Messages) {
+			_ = socket.write(1, acpNotification("session/update", n))
+		}
+		if len(loadID) > 0 {
+			_ = socket.write(1, acpResponse(loadID, map[string]any{"sessionId": s.id}))
+			s.endLoad(loadID)
+		}
+		return
+	}
+	messageID := ""
+	if len(promptID) > 0 {
+		_ = json.Unmarshal(promptID, &messageID)
+	}
+	notifs, done, stopReason := piLineToACP(s.id, line, messageID)
+	for _, n := range notifs {
+		_ = socket.write(1, acpNotification("session/update", n))
+	}
+	if done {
+		id := s.takePrompt()
+		if len(id) > 0 {
+			_ = socket.write(1, acpResponse(id, map[string]any{"stopReason": stopReason}))
+		}
+	}
+}
+
+// ACP 模式下的会话状态
+func (s *managedPiSession) beginPrompt(id json.RawMessage) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.acpMode = true
+	s.currentPromptID = id
+}
+func (s *managedPiSession) endPrompt(id json.RawMessage) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if string(s.currentPromptID) == string(id) {
+		s.currentPromptID = nil
+	}
+}
+func (s *managedPiSession) takePrompt() json.RawMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := s.currentPromptID
+	s.currentPromptID = nil
+	return id
+}
+func (s *managedPiSession) beginLoad(id json.RawMessage) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.acpMode = true
+	s.currentLoadID = id
+}
+func (s *managedPiSession) endLoad(id json.RawMessage) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if string(s.currentLoadID) == string(id) {
+		s.currentLoadID = nil
 	}
 }
 

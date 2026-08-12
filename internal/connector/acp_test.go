@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-func TestTranslatePiLineTextDelta(t *testing.T) {
+func TestPiLineToACPTextDelta(t *testing.T) {
 	line := []byte(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Hello "}}`)
-	notifs, done, reason := translatePiLine("sess1", line, json.RawMessage(`"req-1"`))
+	notifs, done, reason := piLineToACP("sess1", line, "req-1")
 	if done {
 		t.Fatalf("unexpected done: %v", reason)
 	}
@@ -30,18 +30,18 @@ func TestTranslatePiLineTextDelta(t *testing.T) {
 	}
 }
 
-func TestTranslatePiLineThinkingDelta(t *testing.T) {
+func TestPiLineToACPThinkingDelta(t *testing.T) {
 	line := []byte(`{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"reasoning..."}}`)
-	notifs, _, _ := translatePiLine("s1", line, json.RawMessage(`"req-1"`))
+	notifs, _, _ := piLineToACP("s1", line, "req-1")
 	upd, _ := notifs[0]["update"].(map[string]any)
 	if upd["sessionUpdate"] != "agent_thought_chunk" {
 		t.Fatalf("expected agent_thought_chunk, got %v", upd["sessionUpdate"])
 	}
 }
 
-func TestTranslatePiLineSettled(t *testing.T) {
+func TestPiLineToACPSettled(t *testing.T) {
 	line := []byte(`{"type":"agent_settled"}`)
-	notifs, done, reason := translatePiLine("s1", line, json.RawMessage(`"req-1"`))
+	notifs, done, reason := piLineToACP("s1", line, "req-1")
 	if !done || reason != "end_turn" {
 		t.Fatalf("expected done end_turn, got %v %v", done, reason)
 	}
@@ -50,15 +50,50 @@ func TestTranslatePiLineSettled(t *testing.T) {
 	}
 }
 
-func TestTranslatePiLineToolCallEnd(t *testing.T) {
+func TestPiLineToACPToolCallEnd(t *testing.T) {
 	line := []byte(`{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","toolCallId":"call_1","toolName":"bash"}}`)
-	notifs, _, _ := translatePiLine("s1", line, json.RawMessage(`"req-1"`))
+	notifs, _, _ := piLineToACP("s1", line, "req-1")
 	upd, _ := notifs[0]["update"].(map[string]any)
 	if upd["sessionUpdate"] != "tool_call" {
 		t.Fatalf("expected tool_call, got %v", upd["sessionUpdate"])
 	}
 	content, _ := upd["content"].(map[string]any)
 	if content["status"] != "completed" || content["toolCallId"] != "call_1" {
+		t.Fatalf("unexpected tool_call content: %v", content)
+	}
+}
+
+func TestPiHistoryToACP(t *testing.T) {
+	messages := []json.RawMessage{
+		json.RawMessage(`{"role":"user","content":[{"type":"text","text":"hi"}]}`),
+		json.RawMessage(`{"role":"assistant","content":[{"type":"thinking","thinking":"hmm"},{"type":"text","text":"hello"},{"type":"toolCall","id":"c1","name":"bash","arguments":{}}]}`),
+	}
+	notifs := piHistoryToACP("s1", messages)
+	if len(notifs) != 4 {
+		t.Fatalf("expected 4 notifications, got %d: %v", len(notifs), notifs)
+	}
+	// user message chunk
+	upd0, _ := notifs[0]["update"].(map[string]any)
+	if upd0["sessionUpdate"] != "user_message_chunk" {
+		t.Fatalf("expected user_message_chunk, got %v", upd0["sessionUpdate"])
+	}
+	// assistant thought
+	upd1, _ := notifs[1]["update"].(map[string]any)
+	if upd1["sessionUpdate"] != "agent_thought_chunk" {
+		t.Fatalf("expected agent_thought_chunk, got %v", upd1["sessionUpdate"])
+	}
+	// assistant text
+	upd2, _ := notifs[2]["update"].(map[string]any)
+	if upd2["sessionUpdate"] != "agent_message_chunk" {
+		t.Fatalf("expected agent_message_chunk, got %v", upd2["sessionUpdate"])
+	}
+	// tool_call
+	upd3, _ := notifs[3]["update"].(map[string]any)
+	if upd3["sessionUpdate"] != "tool_call" {
+		t.Fatalf("expected tool_call, got %v", upd3["sessionUpdate"])
+	}
+	content, _ := upd3["content"].(map[string]any)
+	if content["toolCallId"] != "c1" || content["title"] != "bash" {
 		t.Fatalf("unexpected tool_call content: %v", content)
 	}
 }
@@ -88,9 +123,9 @@ func TestBlocksToPiPromptEmpty(t *testing.T) {
 }
 
 func TestParseACPMessage(t *testing.T) {
-	msg, ok := parseACPMessage([]byte(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
-	if !ok || msg.Method != "initialize" {
-		t.Fatalf("expected initialize, got %+v ok=%v", msg, ok)
+	msg, ok := parseACPMessage([]byte(`{"jsonrpc":"2.0","id":1,"method":"session/prompt"}`))
+	if !ok || msg.Method != "session/prompt" {
+		t.Fatalf("expected session/prompt, got %+v ok=%v", msg, ok)
 	}
 	_, ok = parseACPMessage([]byte(`{"id":"1","type":"projects.list"}`))
 	if ok {
@@ -99,9 +134,9 @@ func TestParseACPMessage(t *testing.T) {
 }
 
 func TestACPFraming(t *testing.T) {
-	resp, err := acpResponse(7, map[string]any{"sessionId": "abc"})
-	if err != nil {
-		t.Fatalf("error: %v", err)
+	resp := acpResponse(7, map[string]any{"sessionId": "abc"})
+	if resp == nil {
+		t.Fatalf("nil response")
 	}
 	var msg acpMessage
 	if err := json.Unmarshal(resp, &msg); err != nil {
