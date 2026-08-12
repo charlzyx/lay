@@ -1,13 +1,13 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { ChatMessage } from "./domain/types";
+import { storage } from "./storage";
 
 const CHAT_CACHE_PREFIX = "lay.chat.";
 const MAX_CACHED_MESSAGES = 100;
 
-export async function loadChatCache(sessionId: string): Promise<ChatMessage[]> {
+export function loadChatCache(sessionId: string): ChatMessage[] {
+  const raw = storage.getString(`${CHAT_CACHE_PREFIX}${sessionId}`);
+  if (!raw) return [];
   try {
-    const raw = await AsyncStorage.getItem(`${CHAT_CACHE_PREFIX}${sessionId}`);
-    if (!raw) return [];
     const value: unknown = JSON.parse(raw);
     if (!Array.isArray(value)) return [];
     return value.filter(isChatMessage).slice(-MAX_CACHED_MESSAGES);
@@ -16,8 +16,8 @@ export async function loadChatCache(sessionId: string): Promise<ChatMessage[]> {
   }
 }
 
-export async function saveChatCache(sessionId: string, messages: ChatMessage[]) {
-  await AsyncStorage.setItem(
+export function saveChatCache(sessionId: string, messages: ChatMessage[]) {
+  storage.set(
     `${CHAT_CACHE_PREFIX}${sessionId}`,
     JSON.stringify(messages.slice(-MAX_CACHED_MESSAGES)),
   );

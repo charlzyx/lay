@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.15 (2026-08-12)
+
+### 改进
+- 本地数据存储从 AsyncStorage（Android 上为 XML/SQLite）迁移到 react-native-mmkv：
+  - 聊天消息缓存、登录标志、Relay 地址等改用同步的 MMKV（二进制 mmap，读写约 30 倍性能提升）
+  - 会话 Token 属于敏感凭据，仍保留在 Keychain / Keystore（SecureStore）
+
 ## v0.1.14 (2026-08-12)
 
 ### 修复

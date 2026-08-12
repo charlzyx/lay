@@ -216,9 +216,8 @@ export default function App() {
       directoryRef.current = msg.session.directory;
       if (switchingSession) {
         stateApi.clearChat();
-        loadChatCache(msg.session.id).then((messages) => {
-          if (activeSessionRef.current?.id === msg.session.id) stateApi.chatMessagesIfEmpty(messages);
-        });
+        const cached = loadChatCache(msg.session.id);
+        if (activeSessionRef.current?.id === msg.session.id) stateApi.chatMessagesIfEmpty(cached);
       }
     }
     if (msg.type === "session.attached") {
@@ -468,7 +467,11 @@ export default function App() {
   useEffect(() => {
     const sessionId = activeSessionRef.current?.id;
     if (!sessionId || chat.messages.length === 0) return;
-    saveChatCache(sessionId, chat.messages).catch(() => {});
+    try {
+      saveChatCache(sessionId, chat.messages);
+    } catch {
+      /* 非关键：缓存失败不影响使用 */
+    }
   }, [chat.messages]);
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (next) => {
@@ -721,9 +724,8 @@ export default function App() {
       activeSessionRef.current = s;
       if (switchingSession) {
         stateApi.clearChat();
-        loadChatCache(s.id).then((messages) => {
-          if (activeSessionRef.current?.id === s.id) stateApi.chatMessagesIfEmpty(messages);
-        });
+        const cached = loadChatCache(s.id);
+        if (activeSessionRef.current?.id === s.id) stateApi.chatMessagesIfEmpty(cached);
       }
       if (!tunnel.isConnected(hostId)) {
         const host = hosts.list.find((item) => item.id === hostId);
