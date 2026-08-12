@@ -1,0 +1,144 @@
+// ACP (Agent Client Protocol) 客户端侧：构建 ACP JSON-RPC 请求，并解析 session/update 通知。
+// 与 lay-connector 的 ACP agent 侧配合，承载会话对话（prompt / 流式 / 取消）。
+
+export type AcpContentBlock =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType?: string };
+
+export type AcpUpdate =
+  | { sessionUpdate: "agent_message_chunk"; messageId?: string; text: string }
+  | { sessionUpdate: "agent_thought_chunk"; messageId?: string; text: string }
+  | {
+      sessionUpdate: "tool_call";
+      messageId?: string;
+      toolCallId: string;
+      title?: string;
+      status?: string;
+    };
+
+function encode(params: unknown): string {
+  return JSON.stringify(params);
+}
+
+/** 构造一个 ACP 请求（jsonrpc 2.0，带 id）。 */
+export function acpRequest(id: string | number, method: string, params?: unknown): string {
+  const msg: Record<string, unknown> = { jsonrpc: "2.0", id, method };
+  if (params !== undefined) msg.params = params;
+  return JSON.stringify(msg);
+}
+
+/** 构造一个 ACP 通知（无 id，不需要响应）。 */
+export function acpNotification(method: string, params: unknown): string {
+  return JSON.stringify({ jsonrpc: "2.0", method, params });
+}
+
+export function acpInitialize(id: string | number): string {
+  return acpRequest(id, "initialize", { clientCapabilities: {} });
+}
+
+export function acpSessionNew(id: string | number, cwd: string): string {
+  return acpRequest(id, "session/new", { cwd });
+}
+
+export function acpSessionClose(id: string | number, sessionId: string): string {
+  return acpRequest(id, "session/close", { sessionId });
+}
+
+export function acpPrompt(
+  id: string | number,
+  sessionId: string,
+  prompt: AcpContentBlock[],
+): string {
+  return acpRequest(id, "session/prompt", { sessionId, prompt });
+}
+
+export function acpCancel(sessionId: string): string {
+  return acpNotification("session/cancel", { sessionId });
+}
+
+export function acpReadTextFile(id: string | number, uri: string, sessionId: string): string {
+  return acpRequest(id, "fs/read_text_file", { uri, sessionId });
+}
+
+/** 解析一行 ACP JSON-RPC 消息，识别 session/update 通知。 */
+export function parseAcpSessionUpdate(
+  data: string,
+): { sessionId: string; update: AcpUpdate } | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const msg = parsed as Record<string, unknown>;
+  if (msg.method !== "session/update") return null;
+  const params = msg.params as Record<string, unknown> | undefined;
+  if (!params || typeof params !== "object") return null;
+  const update = params.update as Record<string, unknown> | undefined;
+  const sessionUpdate = update?.sessionUpdate;
+  const content = (update?.content ?? {}) as Record<string, unknown>;
+  const messageId = typeof update?.messageId === "string" ? update.messageId : undefined;
+  switch (sessionUpdate) {
+    case "agent_message_chunk":
+      return {
+        sessionId: String(params.sessionId ?? ""),
+        update: { sessionUpdate, messageId, text: String(content.text ?? "") },
+      };
+    case "agent_thought_chunk":
+      return {
+        sessionId: String(params.sessionId ?? ""),
+        update: { sessionUpdate, messageId, text: String(content.text ?? "") },
+      };
+    case "tool_call":
+      return {
+        sessionId: String(params.sessionId ?? ""),
+        update: {
+          sessionUpdate,
+          messageId,
+          toolCallId: String(update?.toolCallId ?? content.toolCallId ?? ""),
+          title: typeof content.title === "string" ? content.title : undefined,
+          status: typeof content.status === "string" ? content.status : undefined,
+        },
+      };
+    default:
+      return null;
+  }
+}
+
+/** 解析 session/prompt 的响应（结束一轮）。 */
+export function parseAcpPromptResponse(
+  data: string,
+): { id: unknown; stopReason: string } | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const msg = parsed as Record<string, unknown>;
+  if (msg.method !== undefined) return null; // 请求/通知，不是响应
+  const result = msg.result as Record<string, unknown> | undefined;
+  if (!result || typeof result.stopReason !== "string") return null;
+  return { id: msg.id, stopReason: result.stopReason };
+}
+
+/** 解析 initialize / session/new 等普通响应，返回 id 与 result。 */
+export function parseAcpResult(
+  data: string,
+): { id: unknown; result: Record<string, unknown> } | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const msg = parsed as Record<string, unknown>;
+  if (msg.method !== undefined || msg.result === undefined) return null;
+  const result = msg.result as Record<string, unknown>;
+  return { id: msg.id, result };
+}
+
+export const acpEncode = encode;

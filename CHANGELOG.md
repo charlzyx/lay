@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.1.16 (2026-08-12)
+
+### 新特性
+- 接入 ACP（Agent Client Protocol）：lay-connector 新增 ACP agent 侧，接收 `initialize` / `session/new` / `session/prompt` / `session/cancel` / `session/close` / `fs/read_text_file`，并把内部 pi RPC 事件翻译为 ACP `session/update` 通知（`agent_message_chunk` / `agent_thought_chunk` / `tool_call`），随现有隧道共存于 lay 命令之上
+- 移动端新增 ACP 客户端模块（`domain/acp.ts`）：构造 ACP 请求、解析 session/update 通知与 session/prompt 响应
+- 新增 ACP 单元测试（连接器 pi 事件→ACP 通知的翻译、prompt 内容块转换、JSON-RPC 帧）
+- 新增 ACP 接入设计文档 `docs/research/acp-integration.md`
+
+### 说明
+- ACP 接入为分阶段实施的第一步（会话与对话主链路），已通过 `go test` 与 `tsc` 验证；端到端运行期联调建议在本地完成后再启用移动端 ACP 切换。
+
 ## v0.1.15 (2026-08-12)
 
 ### 改进

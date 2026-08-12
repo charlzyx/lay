@@ -45,6 +45,15 @@ func (c *Connector) runManagedPiTunnel(socket *clientSocket) {
 			attached.detach(socket)
 		}
 	}()
+	// ACP agent：与 lay 命令共存于同一隧道，用于对话（prompt/流式/取消）。
+	acp := &acpAgent{connector: c}
+	defer func() {
+		acp.mu.Lock()
+		for _, sess := range acp.sessions {
+			sess.close()
+		}
+		acp.mu.Unlock()
+	}()
 	for {
 		kind, data, err := socket.conn.ReadMessage()
 		if err != nil {
@@ -52,6 +61,11 @@ func (c *Connector) runManagedPiTunnel(socket *clientSocket) {
 		}
 		if kind != websocket.TextMessage {
 			writeBridgeError(socket, nil, "BAD_COMMAND", "text JSON commands only")
+			continue
+		}
+		// ACP JSON-RPC 请求/通知优先分发。
+		if am, ok := parseACPMessage(data); ok {
+			c.handleACPMethod(socket, acp, am)
 			continue
 		}
 		var envelope struct {
