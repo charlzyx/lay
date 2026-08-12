@@ -17,6 +17,7 @@ import { alpha, useColors } from "../theme";
 
 const CODE_MAX_HEIGHT = 220;
 const DEFAULT_PREVIEW_HEIGHT = 320;
+const MAX_AUTO_HEIGHT = 1000;
 
 function isDarkBackground(hex: string): boolean {
   const m = /^#([0-9a-f]{6})$/i.exec(hex);
@@ -30,7 +31,16 @@ function isDarkBackground(hex: string): boolean {
 function wrapHtml(code: string): string {
   const inject = `<script>
   window.onerror = function (msg) { window.ReactNativeWebView.postMessage('error:' + msg); return false; };
-  window.addEventListener('load', function () { window.ReactNativeWebView.postMessage('ok'); });
+  function reportSize() {
+    var h = document.body ? document.body.scrollHeight : 0;
+    window.ReactNativeWebView.postMessage('height:' + h);
+  }
+  window.addEventListener('load', function () {
+    reportSize();
+    window.ReactNativeWebView.postMessage('ok');
+  });
+  setTimeout(reportSize, 100);
+  setTimeout(reportSize, 400);
 <\/script>`;
   if (/<\/body>/i.test(code)) return code.replace(/<\/body>/i, `${inject}</body>`);
   if (/<\/html>/i.test(code)) return code.replace(/<\/html>/i, `${inject}</html>`);
@@ -55,6 +65,7 @@ export function HtmlPreviewCard({
   const c = useColors();
   const previewHeight = height ?? DEFAULT_PREVIEW_HEIGHT;
   const insets = useSafeAreaInsets();
+  const [autoHeight, setAutoHeight] = useState<number | null>(null);
   const [view, setView] = useState<"source" | "preview">("preview");
   const [displayText, setDisplayText] = useState(text);
   const [status, setStatus] = useState<"idle" | "loading" | "ok" | "error">(
@@ -117,6 +128,13 @@ export function HtmlPreviewCard({
 
   const handleMessage = useCallback((event: WebViewMessageEvent) => {
     const data = event.nativeEvent.data;
+    if (data.startsWith("height:")) {
+      const n = Number(data.slice(7));
+      if (Number.isFinite(n) && n > 0) {
+        setAutoHeight(Math.min(Math.max(n, 80), MAX_AUTO_HEIGHT));
+      }
+      return;
+    }
     if (data.startsWith("error:")) {
       setStatus("error");
       setError(data.slice(6));
@@ -166,7 +184,7 @@ export function HtmlPreviewCard({
       ) : (
         <View style={styles.previewBody}>
           {status === "loading" && (
-            <View pointerEvents="none" style={[styles.loadingOverlay, { height: previewHeight }]}>
+            <View pointerEvents="none" style={[styles.loadingOverlay, { height: autoHeight ?? previewHeight }]}>
               <ActivityIndicator color={c.accent} />
             </View>
           )}
@@ -175,7 +193,7 @@ export function HtmlPreviewCard({
             originWhitelist={["*"]}
             javaScriptEnabled
             domStorageEnabled
-            style={[styles.webview, { height: previewHeight }]}
+            style={[styles.webview, { height: autoHeight ?? previewHeight }]}
             onMessage={handleMessage}
             onLoadEnd={handleLoadEnd}
             onError={handleWebViewError}
@@ -285,7 +303,7 @@ const styles = StyleSheet.create({
   errorText: { fontSize: 13, textAlign: "center" },
   retryRow: { flexDirection: "row", alignItems: "center", gap: 5 },
   retryText: { fontSize: 13, fontWeight: "700" },
-  previewBody: { position: "relative" },
+  previewBody: { position: "relative", borderRadius: 8, overflow: "hidden" },
   loadingOverlay: {
     position: "absolute",
     left: 0,
@@ -295,7 +313,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     zIndex: 2,
   },
-  webview: { backgroundColor: "#ffffff" },
+  webview: { backgroundColor: "#ffffff", borderRadius: 8 },
   overlay: { flex: 1 },
   fullscreenActions: {
     position: "absolute",

@@ -1,5 +1,47 @@
 # Changelog
 
+## v0.1.18 (2026-08-12)
+
+### 改进（ACP configOptions）
+- 连接器：`session/load` 响应携带 `configOptions`（模型 + 思考强度选择器）；新增 `session/set_config_option`，映射到 pi `set_model` / `set_thinking_level`，并以 `config_option_update` 通知回显
+- 移动端：从 `session/load` 的 `configOptions` 恢复模型/思考强度选择器；选择后通过 `session/set_config_option` 切换；处理 `config_option_update` 实时更新
+- 模型切换、思考强度选择功能随 ACP 恢复
+
+## v0.1.17 (2026-08-12)
+
+### ACP 全面化（以 ACP 为标准，不保留历史消息格式）
+- 连接器：ACP agent 改为基于附着会话运行（`session/prompt` / `session/cancel` / `session/load` / `fs/read_text_file`），`session/load` 以 `session/update` 通知回放历史；pi 输出统一翻译为 ACP 通知
+- 移动端：聊天改为 ACP 对话——`initialize` + `session/load` 拉取历史、`session/prompt` 发送消息、`session/update`（`agent_message_chunk`/`agent_thought_chunk`/`tool_call`/`user_message_chunk`）流式渲染、`session/cancel` 停止；移除旧 pi 消息格式（`message_update`/`turn_end`/`agent_settled`/`get_messages` 等）
+- 工作区管理（项目/会话列表/选择）仍走现有 lay 协议，对话以 ACP 为标准
+
+### 说明
+- 已通过 `go test`（连接器翻译/内容块/历史回放单元测试）与 `tsc`（移动端）验证；端到端运行期建议本地联调后再启用
+
+## v0.1.16 (2026-08-12)
+
+### 新特性
+- 接入 ACP（Agent Client Protocol）：lay-connector 新增 ACP agent 侧，接收 `initialize` / `session/new` / `session/prompt` / `session/cancel` / `session/close` / `fs/read_text_file`，并把内部 pi RPC 事件翻译为 ACP `session/update` 通知（`agent_message_chunk` / `agent_thought_chunk` / `tool_call`），随现有隧道共存于 lay 命令之上
+- 移动端新增 ACP 客户端模块（`domain/acp.ts`）：构造 ACP 请求、解析 session/update 通知与 session/prompt 响应
+- 新增 ACP 单元测试（连接器 pi 事件→ACP 通知的翻译、prompt 内容块转换、JSON-RPC 帧）
+- 新增 ACP 接入设计文档 `docs/research/acp-integration.md`
+
+### 说明
+- ACP 接入为分阶段实施的第一步（会话与对话主链路），已通过 `go test` 与 `tsc` 验证；端到端运行期联调建议在本地完成后再启用移动端 ACP 切换。
+
+## v0.1.15 (2026-08-12)
+
+### 改进
+- 本地数据存储从 AsyncStorage（Android 上为 XML/SQLite）迁移到 react-native-mmkv：
+  - 聊天消息缓存、登录标志、Relay 地址等改用同步的 MMKV（二进制 mmap，读写约 30 倍性能提升）
+  - 会话 Token 属于敏感凭据，仍保留在 Keychain / Keystore（SecureStore）
+
+## v0.1.14 (2026-08-12)
+
+### 修复
+- 修复消息消失：进入/恢复会话时，慢速的本地缓存读取不再覆盖刚通过 `get_messages` 拉取的权威历史，避免最新消息（含最后一条 assistant 回复）在回话时消失
+- 修复历史同步时把正在流式输出的 assistant 消息整体丢弃，导致消息中途消失；同步改为合并式，保留尚未落库的在途消息
+- 修复思考过程（reasoning/thinking）已接收但从不展示的问题，现在会以可折叠的「思考过程」区块显示
+
 ## v0.1.13 (2026-08-07)
 
 ### 改进

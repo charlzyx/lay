@@ -1,6 +1,7 @@
 import type {
+  AcpClientRequest,
   ChatMessage,
-  ContextUsage,
+  AgentOption,
   Host,
   ModelOption,
   ModelRef,
@@ -48,6 +49,7 @@ export type AppState = {
   conn: {
     status: string;
     notice: string;
+    syncing: boolean;
   };
   session: {
     expandedProject: string;
@@ -58,22 +60,24 @@ export type AppState = {
     creatingProjectId: string;
     creationModel: ModelRef;
     creationThinkingLevel: ThinkingLevel;
+    creationAgentId: string;
   };
   chat: {
     messages: ChatMessage[];
     input: string;
     images: PromptImage[];
     streaming: boolean;
-    compacting: boolean;
     streamKey: string;
     loadingHistory: boolean;
-    queuedSteering: string[];
-    queuedFollowUp: string[];
+    queuedFollowUp: string[]; // 排队中的用户消息 id（时钟，可切换插队/撤回）
+    steeringMessages: string[]; // 插队中的用户消息 id（闪电，直到发送出去）
     model: ModelOption | null;
     thinkingLevel: ThinkingLevel | null;
     availableModels: ModelOption[];
     availableThinkingLevels: ThinkingLevel[];
-    contextUsage: ContextUsage | null;
+    configOptions: import("../domain/acp").AcpConfigOption[];
+    availableAgents: AgentOption[];
+    clientRequests: Record<string, AcpClientRequest>;
   };
   ui: {
     theme: "light" | "dark";

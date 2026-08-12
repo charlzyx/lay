@@ -1,5 +1,5 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
+import { storage } from "./storage";
 
 const SESSION_KEY = "lay.accountSession";
 const SESSION_MARKER = "lay.hasAccountSession";
@@ -11,40 +11,41 @@ const secureOptions = {
   authenticationPrompt: "验证身份以登录 Lay",
 };
 
-export async function loadBiometricLogin() {
-  const value = await AsyncStorage.getItem(BIOMETRIC_KEY);
-  return value !== "0";
+// 会话 Token 属于敏感凭据，继续放在 Keychain / Keystore（SecureStore）。
+// 其余轻量标志与配置改用同步的 MMKV 存储。
+
+export function loadBiometricLogin() {
+  const value = storage.getBoolean(BIOMETRIC_KEY);
+  return value ?? true;
 }
 
-export async function saveBiometricLogin(enabled: boolean) {
-  await AsyncStorage.setItem(BIOMETRIC_KEY, enabled ? "1" : "0");
+export function saveBiometricLogin(enabled: boolean) {
+  storage.set(BIOMETRIC_KEY, enabled);
 }
 
 export async function saveSession(token: string, biometricLogin: boolean) {
   await SecureStore.deleteItemAsync(SESSION_KEY);
   await SecureStore.setItemAsync(SESSION_KEY, token, biometricLogin ? secureOptions : undefined);
-  await AsyncStorage.setItem(SESSION_MARKER, "1");
+  storage.set(SESSION_MARKER, true);
 }
 
 export async function loadSession(biometricLogin: boolean) {
   return SecureStore.getItemAsync(SESSION_KEY, biometricLogin ? secureOptions : undefined);
 }
 
-export async function hasSavedSession() {
-  return (await AsyncStorage.getItem(SESSION_MARKER)) === "1";
+export function hasSavedSession() {
+  return storage.getBoolean(SESSION_MARKER) === true;
 }
 
 export async function clearSession() {
-  await Promise.all([
-    SecureStore.deleteItemAsync(SESSION_KEY),
-    AsyncStorage.removeItem(SESSION_MARKER),
-  ]);
+  await SecureStore.deleteItemAsync(SESSION_KEY);
+  storage.remove(SESSION_MARKER);
 }
 
-export async function saveEndpoint(endpoint: string) {
-  await AsyncStorage.setItem(ENDPOINT_KEY, endpoint);
+export function saveEndpoint(endpoint: string) {
+  storage.set(ENDPOINT_KEY, endpoint);
 }
 
-export async function loadEndpoint() {
-  return AsyncStorage.getItem(ENDPOINT_KEY);
+export function loadEndpoint() {
+  return storage.getString(ENDPOINT_KEY);
 }

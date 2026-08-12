@@ -63,12 +63,24 @@ function ReasoningSection({ text }: { text: string }) {
   );
 }
 
+const MAX_TOOL_OUTPUT_CHARS = 24_000;
+
 function ToolCallSection({ call, result }: { call: ToolCall; result?: ToolResult }) {
   const c = useColors();
   const [expanded, setExpanded] = useState(false);
-  const isError = result?.isError === true;
+  const isError = result?.isError === true || call.status === "failed";
   const inputStr = JSON.stringify(call.input);
   const preview = inputStr.length > 80 ? `${inputStr.slice(0, 80)}…` : inputStr;
+  const statusLabel =
+    call.status === "in_progress" ? "运行中" :
+    call.status === "pending" ? "等待" :
+    call.status === "failed" ? "失败" :
+    call.status === "cancelled" ? "已取消" :
+    call.status === "completed" ? "完成" : "";
+  const output = result?.text || "";
+  const outputText = output.length > MAX_TOOL_OUTPUT_CHARS
+    ? `${output.slice(0, MAX_TOOL_OUTPUT_CHARS)}\n…输出已截断…`
+    : output;
   return (
     <View style={[styles.toolCallWrap, { borderColor: isError ? c.error : c.border }]}>
       <Pressable style={styles.toolCallHeading} onPress={() => setExpanded((v) => !v)}>
@@ -80,6 +92,7 @@ function ToolCallSection({ call, result }: { call: ToolCall; result?: ToolResult
             {preview}
           </Text>
         ) : null}
+        {statusLabel ? <Text style={[styles.toolCallStatus, { color: isError ? c.error : c.muted }]}>{statusLabel}</Text> : null}
         <ChevronRight
           color={c.muted}
           size={14}
@@ -94,7 +107,7 @@ function ToolCallSection({ call, result }: { call: ToolCall; result?: ToolResult
           </Text>
           {result ? (
             <Text selectable style={[styles.toolCallResult, { color: isError ? c.error : c.muted }]}>
-              {result.text || (isError ? "（无输出）" : "（空结果）")}
+              {outputText || (isError ? "（无输出）" : call.status === "in_progress" ? "（执行中）" : "（空结果）")}
             </Text>
           ) : null}
         </View>
@@ -110,6 +123,7 @@ export const MessageBubble = memo(function MessageBubble({
   queued,
   compact = false,
   onInsertMessage,
+  onEditMessage,
   onFetchRemote,
 }: {
   message: ChatMessage;
@@ -118,6 +132,7 @@ export const MessageBubble = memo(function MessageBubble({
   queued?: "steer" | "followUp";
   compact?: boolean;
   onInsertMessage?: (message: ChatMessage) => void;
+  onEditMessage?: (message: ChatMessage) => void;
   onFetchRemote?: (path: string) => Promise<string>;
 }) {
   const c = useColors();
@@ -137,7 +152,8 @@ export const MessageBubble = memo(function MessageBubble({
   if (role === "tool") return <ToolBubble text={body} />;
   if (role === "system")
     return (
-      <View style={styles.systemWrap}>
+      <View style={[styles.systemWrap, { borderColor: c.border, backgroundColor: c.surface }]}>
+        <Text style={[styles.systemLabel, { color: c.accent }]}>客户端渲染约定</Text>
         <Text style={[styles.systemText, { color: c.muted }]}>{body}</Text>
       </View>
     );
@@ -148,9 +164,16 @@ export const MessageBubble = memo(function MessageBubble({
       style={[
         styles.bubbleWrap,
         compact && styles.bubbleWrapCompact,
+        { paddingTop: 10 },
         isUser ? styles.userWrap : styles.assistantWrap,
       ]}
-      onLongPress={!isUser && body ? revealCopy : undefined}
+      onLongPress={
+        isUser && onEditMessage && queued !== "steer"
+          ? () => onEditMessage(message)
+          : !isUser && body
+            ? revealCopy
+            : undefined
+      }
     >
       <View
         style={[
@@ -170,12 +193,13 @@ export const MessageBubble = memo(function MessageBubble({
             style={styles.queuedTag}
             onPress={() => onInsertMessage?.(message)}
             hitSlop={6}
-            accessibilityLabel="点击插队"
+            accessibilityLabel="调整方向（切换为插队）"
           >
-            <Clock color={c.muted} size={11} strokeWidth={2} />
-            <Text style={[styles.queuedTagText, { color: c.muted }]}>排队 · 点击插队</Text>
+            <Clock color={c.warning} size={11} strokeWidth={2} />
+            <Text style={[styles.queuedTagText, { color: c.warning }]}>排队中 · 点击切换插队</Text>
           </Pressable>
         )}
+        {!isUser && reasoning ? <ReasoningSection text={reasoning} /> : null}
         {!isUser && toolCalls?.length ? (
           <View style={styles.toolCallList}>
             {toolCalls.map((call) => (
@@ -242,8 +266,16 @@ const styles = StyleSheet.create({
   bodyText: { fontSize: 15, lineHeight: 23 },
   actions: { flexDirection: "row", justifyContent: "flex-end", gap: 12, paddingRight: 4, paddingTop: 2 },
   copyBtn: { flexDirection: "row", alignItems: "center", gap: 5 },
-  systemWrap: { alignItems: "center", paddingVertical: 6 },
-  systemText: { fontSize: 12, fontStyle: "italic" },
+  systemWrap: {
+    width: "100%",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginVertical: 6,
+  },
+  systemLabel: { fontSize: 11, fontWeight: "700", marginBottom: 4 },
+  systemText: { fontSize: 12, lineHeight: 17, fontStyle: "italic" },
   toolWrap: {
     paddingHorizontal: 10,
     paddingVertical: 7,
@@ -260,6 +292,7 @@ const styles = StyleSheet.create({
   toolCallBody: { paddingHorizontal: 10, paddingVertical: 8, borderTopWidth: 1 },
   toolCallJson: { fontSize: 11, fontFamily: "monospace", lineHeight: 16 },
   toolCallResult: { fontSize: 12, fontFamily: "monospace", lineHeight: 17, marginTop: 6 },
+  toolCallStatus: { fontSize: 10, fontWeight: "600", marginLeft: 4 },
   reasoningWrap: { paddingVertical: 7, marginBottom: 7, borderRadius: 8 },
   reasoningLabel: { fontSize: 12, fontWeight: "600" },
   reasoningHeading: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },

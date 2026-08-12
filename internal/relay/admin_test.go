@@ -29,6 +29,12 @@ func TestAdminPage(t *testing.T) {
 	if response.Header.Get("Cache-Control") != "no-store" || response.Header.Get("Content-Security-Policy") == "" {
 		t.Fatal("missing admin page security headers")
 	}
+	if strings.Contains(string(body), "onclick=") || strings.Contains(string(body), "innerHTML=") {
+		t.Fatal("admin page contains unsafe inline handlers or HTML assignment")
+	}
+	if !strings.Contains(response.Header.Get("Content-Security-Policy"), "script-src 'nonce-") {
+		t.Fatal("admin page CSP does not use a nonce")
+	}
 }
 
 func TestAdminPageRejectsOtherMethods(t *testing.T) {

@@ -5,7 +5,7 @@ import { Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from "re
 import Animated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { alpha, radii, useColors } from "../theme";
-import type { Host, ModelOption, Project, ThinkingLevel } from "../domain/types";
+import type { AgentOption, Host, Project } from "../domain/types";
 import { BottomSheet } from "./BottomSheet";
 import { Empty } from "./Empty";
 import { LoadingDots } from "./LoadingDots";
@@ -114,11 +114,9 @@ export function Projects({
   onCreate,
   onOpenSessions,
   creatingProjectId,
-  models,
-  selectedModel,
-  selectedThinkingLevel,
-  onSelectModel,
-  onSelectThinkingLevel,
+  availableAgents,
+  selectedAgentId,
+  onSelectAgent,
   onCancelCreate,
   refreshing,
   onRefresh,
@@ -136,11 +134,9 @@ export function Projects({
   onCreate: (projectId: string) => void;
   onOpenSessions: (project: Project & { hostId: string }) => void;
   creatingProjectId: string;
-  models: ModelOption[];
-  selectedModel: string;
-  selectedThinkingLevel: ThinkingLevel;
-  onSelectModel: (model: string) => void;
-  onSelectThinkingLevel: (level: ThinkingLevel) => void;
+  availableAgents: AgentOption[];
+  selectedAgentId: string;
+  onSelectAgent: (agentId: string) => void;
   onCancelCreate: () => void;
   refreshing?: boolean;
   onRefresh?: () => void;
@@ -345,7 +341,7 @@ export function Projects({
             <ActionButtons
               cancelLabel="取消"
               confirmLabel="确认创建"
-              confirmDisabled={models.length > 0 && !selectedModel}
+              confirmDisabled={false}
               onCancel={() => {
                 setSessionDrawerOpen(false);
                 onCancelCreate();
@@ -355,28 +351,30 @@ export function Projects({
           }
         >
           <View style={styles.sheetContent}>
-            <Select
-              label="模型"
-              value={selectedModel || ""}
-              options={models.map((model) => ({
-                label: model.id,
-                value: `${model.provider}/${model.id}`,
-              }))}
-              onChange={onSelectModel}
-            />
-            {models.length === 0 && (
-              <Text style={[styles.modelHint, { color: c.muted }]}>
-                暂无可选模型，将使用设备默认模型创建
-              </Text>
-            )}
-            <Select
-              label="思考强度"
-              value={selectedThinkingLevel}
-              options={(
-                ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as ThinkingLevel[]
-              ).map((level) => ({ label: level, value: level }))}
-              onChange={(value) => onSelectThinkingLevel(value as ThinkingLevel)}
-            />
+            <Text style={[styles.sheetLabel, { color: c.muted }]}>智能体</Text>
+            <View style={styles.agentGrid}>
+              {availableAgents.map((agent) => {
+                const selected = agent.id === selectedAgentId;
+                return (
+                  <Pressable
+                    key={agent.id}
+                    style={[
+                      styles.agentCard,
+                      { borderColor: selected ? c.accent : c.border, backgroundColor: selected ? c.selected : c.surface },
+                    ]}
+                    onPress={() => onSelectAgent(agent.id)}
+                    accessibilityState={{ selected }}
+                  >
+                    <Text style={[styles.agentCardName, { color: selected ? c.accent : c.text }]}>
+                      {agent.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Text style={[styles.modelHint, { color: c.muted }]}>
+              创建后会自动打开设置，可选择该智能体的模型与配置
+            </Text>
           </View>
         </BottomSheet>
       </Animated.ScrollView>
@@ -435,6 +433,19 @@ const styles = StyleSheet.create({
     elevation: 10,
   },
   sheetContent: { paddingHorizontal: 20, paddingBottom: 8, gap: 10 },
+  sheetLabel: { fontSize: 12, fontWeight: "600", marginTop: 2 },
+  agentGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  agentCard: {
+    flex: 1,
+    minWidth: 90,
+    minHeight: 56,
+    borderRadius: radii.input,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 10,
+  },
+  agentCardName: { fontSize: 15, fontWeight: "700" },
   selectTrigger: {
     minHeight: 52,
     borderWidth: StyleSheet.hairlineWidth,

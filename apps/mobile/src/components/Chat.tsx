@@ -22,13 +22,12 @@ import {
 } from "react-native";
 import type {
   ChatMessage,
-  ContextUsage,
   ModelOption,
   PromptImage,
   ThinkingLevel,
 } from "../domain/types";
 import { useEffect, useRef, useState } from "react";
-import { radii, useColors } from "../theme";
+import { useColors } from "../theme";
 import { Chip } from "./Chip";
 import { Empty } from "./Empty";
 import { LoadingDots } from "./LoadingDots";
@@ -40,6 +39,7 @@ export function Chat({
   streaming,
   streamKey,
   directory,
+  sessionId,
   messages,
   input,
   images,
@@ -51,25 +51,23 @@ export function Chat({
   onSend,
   onStop,
   onInsertMessage,
+  onEditMessage,
   onFetchRemote,
-  queuedSteering,
   queuedFollowUp,
+  steeringMessages,
   model,
   thinkingLevel,
-  models,
-  thinkingLevels,
-  contextUsage,
-  compacting,
+  configOptions,
   loadingHistory,
-  onSelectModel,
-  onSelectThinkingLevel,
-  onCompact,
+  onSelectConfig,
+  autoOpenSettings,
 }: {
   connected: boolean;
   sessionAttached: boolean;
   streaming: boolean;
   streamKey: string;
   directory: string;
+  sessionId: string;
   messages: ChatMessage[];
   input: string;
   images: PromptImage[];
@@ -81,30 +79,44 @@ export function Chat({
   onSend: (behavior?: "steer" | "followUp") => void;
   onStop: () => void;
   onInsertMessage: (message: ChatMessage) => void;
+  onEditMessage: (message: ChatMessage) => void;
   onFetchRemote?: (path: string) => Promise<string>;
-  queuedSteering: string[];
   queuedFollowUp: string[];
+  steeringMessages: string[];
   model: ModelOption | null;
   thinkingLevel: ThinkingLevel | null;
-  models: ModelOption[];
-  thinkingLevels: ThinkingLevel[];
-  contextUsage: ContextUsage | null;
-  compacting: boolean;
+  configOptions: import("../domain/acp").AcpConfigOption[];
   loadingHistory: boolean;
-  onSelectModel: (model: string) => void;
-  onSelectThinkingLevel: (level: ThinkingLevel) => void;
-  onCompact: () => void;
+  onSelectConfig: (configId: string, value: string) => void;
+  autoOpenSettings?: boolean;
 }) {
   const c = useColors();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const didAutoOpenRef = useRef(false);
+  // 创建会话后首次弹起设置面板，方便立即选择模型/配置；
+  // 只在本次会话（sessionId 变化）首次加载 configOptions 后触发一次。
+  useEffect(() => {
+    if (!autoOpenSettings || didAutoOpenRef.current) return;
+    if (loadingHistory) return;
+    if (configOptions.length === 0) return;
+    didAutoOpenRef.current = true;
+    setSettingsOpen(true);
+  }, [autoOpenSettings, loadingHistory, configOptions.length, sessionId]);
   const connection = sessionAttached
     ? { color: c.success, label: "可对话" }
     : connected
       ? { color: c.warning, label: "正在连接会话" }
       : { color: c.muted, label: "连接已断开" };
   const [pulse] = useState(() => new Animated.Value(1));
-  const prevMessageCountRef = useRef(messages.length);
+  const nearBottomRef = useRef(true);
   const didInitialScrollRef = useRef(false);
+  const [showLatest, setShowLatest] = useState(false);
+
+  useEffect(() => {
+    nearBottomRef.current = true;
+    didInitialScrollRef.current = false;
+    setShowLatest(false);
+  }, [sessionId]);
 
   // 进入会话后首次有消息时，滚到底部展示最新消息（等布局完成）
   useEffect(() => {
@@ -148,6 +160,17 @@ export function Chat({
           </Text>
         </View>
         <View style={styles.headerStatus}>
+          {messages.some(
+            (m) =>
+              m.role === "system" &&
+              (m.text.startsWith("[Lay 客户端渲染约定]") ||
+                m.id.endsWith(":conventions")),
+          ) ? (
+            <View
+              style={[styles.conventionsDot, { backgroundColor: "#a78bfa" }]}
+              accessibilityLabel="渲染约定已注入"
+            />
+          ) : null}
           <View
             style={styles.connectionStatus}
             accessibilityLabel={`连接状态：${connection.label}`}
@@ -165,13 +188,6 @@ export function Chat({
               ]}
             />
           </View>
-          {contextUsage && (
-            <View style={[styles.contextBadge, { backgroundColor: c.selected }]}>
-              <Text style={[styles.contextBadgeText, { color: c.accent }]}>
-                {contextUsage.percent == null ? "—" : `${contextUsage.percent.toFixed(1)}%`}
-              </Text>
-            </View>
-          )}
         </View>
       </View>
 
@@ -183,9 +199,9 @@ export function Chat({
         keyExtractor={(item) => item.id}
         renderItem={({ item, index }) => {
           const queued: "steer" | "followUp" | undefined = streaming
-            ? queuedSteering.includes(item.text)
+            ? steeringMessages.includes(item.id)
               ? "steer"
-              : queuedFollowUp.includes(item.text)
+              : queuedFollowUp.includes(item.id)
                 ? "followUp"
                 : undefined
             : undefined;
@@ -199,25 +215,53 @@ export function Chat({
               queued={queued}
               compact={compact}
               onInsertMessage={onInsertMessage}
+              onEditMessage={onEditMessage}
               onFetchRemote={onFetchRemote}
             />
           );
         }}
         ListEmptyComponent={
           loadingHistory ? (
-            <LoadingDots label="正在加载会话历史…" />
+            <LoadingDots label="正在加载会话…" />
           ) : (
             <Empty text="输入一条消息开始对话。" />
           )
         }
+        onScrollBeginDrag={() => {
+          // 用户手动滚动是最高优先级：一旦拖动，暂停自动跟随。
+          nearBottomRef.current = false;
+        }}
+        onScroll={({ nativeEvent }) => {
+          const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
+          const distance = contentSize.height - (contentOffset.y + layoutMeasurement.height);
+          const nearBottom = distance < 96;
+          nearBottomRef.current = nearBottom;
+          // 直接按当前位置决定按钮显隐，不依赖状态切换，避免中间不出现/底部不隐藏。
+          setShowLatest(!nearBottom);
+        }}
+        scrollEventThrottle={16}
         onContentSizeChange={() => {
-          // 新消息追加或流式输出时滚到底，避免历史内容操作触发滚动
-          if (streaming || messages.length !== prevMessageCountRef.current) {
-            listRef.current?.scrollToEnd({ animated: !streaming });
+          // 仅当用户已位于底部，且 AI 正在回复时才自动跟随；
+          // 用户手动滚动位置优先，不在底部绝不自动滚。
+          if (streaming && nearBottomRef.current) {
+            listRef.current?.scrollToEnd({ animated: false });
           }
-          prevMessageCountRef.current = messages.length;
         }}
       />
+      {showLatest && messages.length > 0 ? (
+        <Pressable
+          style={[styles.latestButton, { backgroundColor: c.accent }]}
+          onPress={() => {
+            nearBottomRef.current = true;
+            setShowLatest(false);
+            listRef.current?.scrollToEnd({ animated: true });
+          }}
+          accessibilityLabel="跳转到最新消息"
+        >
+          <ChevronDown color={c.background} size={16} />
+          <Text style={[styles.latestText, { color: c.background }]}>最新消息</Text>
+        </Pressable>
+      ) : null}
 
       <View style={styles.composer}>
         {settingsOpen && (
@@ -228,54 +272,24 @@ export function Chat({
                 <ChevronDown color={c.muted} size={20} />
               </Pressable>
             </View>
-            <Text style={[styles.drawerLabel, { color: c.muted }]}>模型</Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.chips}
-            >
-              {models.map((item) => {
-                const value = `${item.provider}/${item.id}`;
-                return (
-                  <Chip
-                    key={value}
-                    active={model?.provider === item.provider && model.id === item.id}
-                    label={item.id}
-                    onPress={() => onSelectModel(value)}
-                  />
-                );
-              })}
-            </ScrollView>
-            <Text style={[styles.drawerLabel, { color: c.muted }]}>思考强度</Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.chips}
-            >
-              {thinkingLevels.map((level) => (
-                <Chip
-                  key={level}
-                  active={thinkingLevel === level}
-                  label={level}
-                  onPress={() => onSelectThinkingLevel(level)}
-                />
-              ))}
-            </ScrollView>
-            <View style={styles.drawerFooter}>
-              <Text style={[styles.drawerUsage, { color: c.muted }]}>
-                上下文 {contextUsage?.tokens ?? "—"}/{contextUsage?.contextWindow ?? "—"}
-              </Text>
-              <Pressable
-                style={[styles.compactButton, { backgroundColor: c.surface }]}
-                onPress={onCompact}
-                disabled={!connected || streaming || compacting}
-                accessibilityLabel="压缩上下文"
-              >
-                <Text style={{ color: !connected || streaming || compacting ? c.muted : c.accent }}>
-                  {compacting ? "压缩中…" : "压缩上下文"}
-                </Text>
-              </Pressable>
-            </View>
+            {configOptions.map((item) => (
+              <View key={item.id}>
+                <Text style={[styles.drawerLabel, { color: c.muted }]}>{item.name}</Text>
+                <View style={styles.configChips}>
+                  {item.options.map((option) => {
+                    const value = option.value;
+                    return (
+                      <Chip
+                        key={value}
+                        active={item.currentValue === value}
+                        label={option.name || value}
+                        onPress={() => onSelectConfig(item.id, value)}
+                      />
+                    );
+                  })}
+                </View>
+              </View>
+            ))}
           </View>
         )}
         {images.length > 0 && (
@@ -304,7 +318,6 @@ export function Chat({
           <Pressable
             style={styles.imageBtn}
             onPress={onPickImage}
-            disabled={streaming}
             accessibilityLabel="添加图片"
           >
             <ImagePlus color={c.muted} size={19} strokeWidth={1.8} />
@@ -364,8 +377,7 @@ const styles = StyleSheet.create({
   headerStatus: { flexDirection: "row", alignItems: "center", gap: 7 },
   connectionStatus: { width: 20, height: 20, alignItems: "center", justifyContent: "center" },
   statusDot: { width: 9, height: 9, borderRadius: 5 },
-  contextBadge: { borderRadius: radii.pill, paddingHorizontal: 8, paddingVertical: 4 },
-  contextBadgeText: { fontSize: 11, fontWeight: "700" },
+
   iconBtn: { width: 42, height: 42, alignItems: "center", justifyContent: "center" },
   list: { flex: 1 },
   messages: { flexGrow: 1, paddingHorizontal: 14, paddingVertical: 18 },
@@ -374,19 +386,8 @@ const styles = StyleSheet.create({
   drawerHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   drawerTitle: { fontSize: 15, fontWeight: "700" },
   drawerLabel: { fontSize: 12, fontWeight: "600" },
-  drawerFooter: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 10,
-  },
-  drawerUsage: { flex: 1, fontSize: 11 },
   chips: { gap: 7 },
-  compactButton: {
-    borderRadius: radii.button,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-  },
+  configChips: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
   attachments: { gap: 8, paddingHorizontal: 4 },
   thumb: { width: 58, height: 58, borderRadius: 10 },
   remove: {
@@ -435,5 +436,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   inputActions: { flexDirection: "row", alignItems: "center", gap: 2 },
+  latestButton: { position: "absolute", right: 14, bottom: 94, flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 14, elevation: 2 },
+  latestText: { fontSize: 11, fontWeight: "700" },
+  conventionsDot: { width: 8, height: 8, borderRadius: 4, marginRight: 2, alignSelf: "center", textAlign: "center" },
+
   sendBtnIdle: { opacity: 0.45 },
 });

@@ -74,19 +74,34 @@ export function parseHistory(value: unknown): ChatMessage[] {
   return result;
 }
 export function reconcileHistory(current: ChatMessage[], history: ChatMessage[]): ChatMessage[] {
+  const result = [...history];
   const unmatchedHistoryUsers = history.filter((message) => message.role === "user");
-  const pending = current.filter((message) => {
-    if (message.role !== "user" || message.id.startsWith("history-")) return false;
-    const match = unmatchedHistoryUsers.findIndex(
-      (candidate) =>
-        candidate.text === message.text &&
-        Boolean(candidate.images?.length) === Boolean(message.images?.length),
+
+  for (const message of current) {
+    if (message.role === "user" && !message.id.startsWith("history-")) {
+      const match = unmatchedHistoryUsers.findIndex(
+        (candidate) =>
+          candidate.text === message.text &&
+          Boolean(candidate.images?.length) === Boolean(message.images?.length),
+      );
+      if (match >= 0) {
+        unmatchedHistoryUsers.splice(match, 1);
+        continue; // 该用户消息已包含在历史中
+      }
+      result.push(message); // 尚未进入历史的 pending 用户消息
+      continue;
+    }
+    // 非用户消息（正在流式输出的 assistant 等）若历史尚未包含，则保留，避免消息中途消失
+    if (message.id.startsWith("history-")) continue;
+    const alreadyPresent = result.some(
+      (existing) =>
+        existing.role === message.role &&
+        existing.text === message.text &&
+        (existing.reasoning || "") === (message.reasoning || ""),
     );
-    if (match < 0) return true;
-    unmatchedHistoryUsers.splice(match, 1);
-    return false;
-  });
-  return [...history, ...pending];
+    if (!alreadyPresent) result.push(message);
+  }
+  return result;
 }
 
 function extractText(content: unknown): string {

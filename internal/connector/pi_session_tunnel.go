@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 
 	"github.com/gorilla/websocket"
@@ -22,6 +23,7 @@ type sessionCommand struct {
 	Path          string          `json:"path,omitempty"`
 	Model         string          `json:"model,omitempty"`
 	ThinkingLevel string          `json:"thinkingLevel,omitempty"`
+	AgentID       string          `json:"agentId,omitempty"`
 }
 
 type bridgeErrorResponse struct {
@@ -54,6 +56,23 @@ func (c *Connector) runManagedPiTunnel(socket *clientSocket) {
 			writeBridgeError(socket, nil, "BAD_COMMAND", "text JSON commands only")
 			continue
 		}
+		// ACP JSON-RPC 请求/通知优先分发（基于当前附着会话）。
+		if isACPResponse(data) && isExternalSession(attached) {
+			message, _ := parseACPMessageOrResponse(data)
+			message = rewriteMobileToExternal(message, attached.id, attached.backendSessionID)
+			raw, marshalErr := json.Marshal(message)
+			runtime := attached.snapshotExternalRuntime()
+			if marshalErr != nil || runtime == nil || runtime.sendRaw(raw) != nil {
+				if len(message.ID) > 0 {
+					_ = socket.write(1, acpErrorMessage(message.ID, -32000, "unable to forward ACP response"))
+				}
+			}
+			continue
+		}
+		if am, ok := parseACPMessage(data); ok {
+			c.handleACPMethod(socket, attached, am)
+			continue
+		}
 		var envelope struct {
 			ID   json.RawMessage `json:"id,omitempty"`
 			Type string          `json:"type"`
@@ -62,13 +81,10 @@ func (c *Connector) runManagedPiTunnel(socket *clientSocket) {
 			writeBridgeError(socket, nil, "BAD_COMMAND", "command must be a valid JSON object")
 			continue
 		}
-		command := sessionCommand{ID: envelope.ID, Type: envelope.Type}
-		if !isPiCommand(envelope.Type) {
-			command, err = parseSessionCommand(data)
-			if err != nil {
-				writeBridgeError(socket, nil, "BAD_COMMAND", err.Error())
-				continue
-			}
+		command, err := parseSessionCommand(data)
+		if err != nil {
+			writeBridgeError(socket, nil, "BAD_COMMAND", err.Error())
+			continue
 		}
 		id := rawID(command.ID)
 		switch command.Type {
@@ -122,12 +138,16 @@ func (c *Connector) runManagedPiTunnel(socket *clientSocket) {
 				continue
 			}
 			_ = socket.json(map[string]any{"id": id, "type": "session.imported", "session": session.info()})
+		case "agents.list":
+			_ = socket.json(map[string]any{"id": id, "type": "agents.list.result", "agents": c.piSessions.listAgents()})
 		case "session.create":
-			session, createErr := c.piSessions.createSession(command.ProjectID, command.Model, command.ThinkingLevel)
+			session, createErr := c.piSessions.createSession(command.ProjectID, command.Model, command.ThinkingLevel, command.AgentID)
 			if createErr != nil {
+				log.Printf("[lay] session.create failed agent=%s model=%q err=%v", command.AgentID, command.Model, createErr)
 				writeBridgeError(socket, id, sessionErrorCode(createErr), createErr.Error())
 				continue
 			}
+			log.Printf("[lay] session.created agent=%s backend=%s", session.agentID, session.backendSessionID)
 			_ = socket.json(map[string]any{"id": id, "type": "session.created", "session": session.info()})
 		case "session.resume":
 			session, resumeErr := c.piSessions.resumeSession(command.SessionID)
@@ -193,32 +213,6 @@ func (c *Connector) runManagedPiTunnel(socket *clientSocket) {
 			}
 			session.stop()
 			_ = socket.json(map[string]any{"id": id, "type": "session.stopped", "sessionId": command.SessionID, "projectId": session.projectID})
-		case "prompt", "abort", "get_state", "get_messages", "set_model", "get_available_models", "set_thinking_level", "get_available_thinking_levels", "get_session_stats", "compact":
-			if attached == nil {
-				writeBridgeError(socket, id, "NO_SESSION", "attach a session first")
-				continue
-			}
-			parsed, commandErr := parsePiCommand(data)
-			if commandErr != nil {
-				writeBridgeError(socket, id, "BAD_COMMAND", commandErr.Error())
-				continue
-			}
-			promptID, isPrompt := id.(string)
-			if command.Type == "prompt" && isPrompt && !attached.claimPrompt(promptID) {
-				_ = socket.json(map[string]any{"id": id, "type": "prompt.accepted"})
-				continue
-			}
-			if writeErr := attached.write(parsed); writeErr != nil {
-				if command.Type == "prompt" && isPrompt {
-					attached.releasePrompt(promptID)
-				}
-				writeBridgeError(socket, id, "SESSION_NOT_RUNNING", writeErr.Error())
-				continue
-			}
-			if command.Type == "prompt" {
-				attached.releasePrompt(promptID)
-				_ = socket.json(map[string]any{"id": id, "type": "prompt.accepted"})
-			}
 		default:
 			writeBridgeError(socket, id, "BAD_COMMAND", "command is not allowed")
 		}
@@ -242,8 +236,8 @@ func parseSessionCommand(data []byte) (sessionCommand, error) {
 		return command, errors.New("command id must be a string or number")
 	}
 	switch command.Type {
-	case "projects.list", "models.list":
-		if command.ProjectID != "" || command.SessionID != "" || command.Name != "" || command.Directory != "" || command.Model != "" || command.ThinkingLevel != "" {
+	case "projects.list", "models.list", "agents.list":
+		if command.ProjectID != "" || command.SessionID != "" || command.Name != "" || command.Directory != "" || command.Model != "" || command.ThinkingLevel != "" || command.AgentID != "" {
 			return command, errors.New("unexpected command fields")
 		}
 	case "project.add":
@@ -263,7 +257,7 @@ func parseSessionCommand(data []byte) (sessionCommand, error) {
 			return command, errors.New("projectId is required")
 		}
 	case "session.create":
-		if command.ProjectID == "" || command.SessionID != "" || command.Name != "" || command.Directory != "" || (command.Model != "" && !validControlValue(command.Model)) || (command.ThinkingLevel != "" && !validThinkingLevel(command.ThinkingLevel)) {
+		if command.ProjectID == "" || command.SessionID != "" || command.Name != "" || command.Directory != "" || (command.Model != "" && !validControlValue(command.Model)) || (command.ThinkingLevel != "" && !validThinkingLevel(command.ThinkingLevel)) || (command.AgentID != "" && !validControlValue(command.AgentID)) {
 			return command, errors.New("projectId, model, or thinkingLevel is invalid")
 		}
 	case "session.import":
@@ -279,18 +273,10 @@ func parseSessionCommand(data []byte) (sessionCommand, error) {
 			return command, errors.New("unexpected command fields")
 		}
 	default:
+		log.Printf("[lay] rejected command type=%q raw=%s", command.Type, string(data))
 		return command, errors.New("command is not allowed")
 	}
 	return command, nil
-}
-
-func isPiCommand(commandType string) bool {
-	switch commandType {
-	case "prompt", "abort", "get_state", "get_messages", "set_model", "get_available_models", "set_thinking_level", "get_available_thinking_levels", "get_session_stats", "compact":
-		return true
-	default:
-		return false
-	}
 }
 
 const fileReadMaxSize = 256 * 1024

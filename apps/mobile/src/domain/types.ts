@@ -11,11 +11,7 @@ export type ModelOption = {
 
 export type ModelRef = string;
 
-export type ContextUsage = {
-  tokens: number | null;
-  contextWindow: number;
-  percent: number | null;
-};
+export type AgentOption = { id: string; name: string };
 
 export type User = { id: number; username: string; role: string };
 
@@ -52,16 +48,28 @@ export type Session = {
   archivedAt?: string;
   messageCount?: number;
   title?: string;
+  agentId?: string;
 };
 
 export type PromptImage = { uri: string; data: string; mimeType: string };
 
 export type MessageRole = "user" | "assistant" | "tool" | "system";
 
+export type ToolCallStatus = "pending" | "in_progress" | "completed" | "failed" | "cancelled";
+
 export type ToolCall = {
   toolCallId: string;
   toolName: string;
   input: Record<string, unknown>;
+  status?: ToolCallStatus;
+};
+
+export type AcpClientRequest = {
+  id: string | number;
+  method: "session/request_permission" | "elicitation/create";
+  params: Record<string, unknown>;
+  hostId: string;
+  sessionId: string;
 };
 
 export type ToolResult = {
@@ -79,4 +87,9 @@ export type ChatMessage = {
   reasoning?: string;
   toolCalls?: ToolCall[];
   toolResults?: ToolResult[];
+  // 流式回复所属的 prompt 请求 id；用于 followUp 队列时区分不同回复，
+  // 避免相邻两条 assistant 回复被错误合并。历史消息无此字段。
+  promptId?: string;
+  // 本条用户消息是 Lay 触发的首条，已附带渲染约定（用于 UI 特殊标识）。
+  injectedConventions?: boolean;
 };

@@ -1,8 +1,8 @@
 package connector
 
 import (
-	"bytes"
-	"context"
+	"bufio"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,7 +68,7 @@ func TestProjectDirectoryValidationAndRemoval(t *testing.T) {
 
 func TestSessionMetadataPersistsAndCanResume(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.json")
-	manager, err := newPiSessionManager("pi", "model", statePath, "")
+	manager, err := newPiSessionManager("pi", "model", statePath, "", fakeACPRegistry(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,13 +76,6 @@ func TestSessionMetadataPersistsAndCanResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager.start = func(_ context.Context, _, _, model, _, thinkingLevel, _ string) (*piProcess, error) {
-		if model != "anthropic/claude" || thinkingLevel != "high" {
-			t.Fatalf("model=%q thinkingLevel=%q", model, thinkingLevel)
-		}
-		return startTestProcess(context.Background(), t.TempDir())
-	}
-	t.Setenv("LAY_PI_HELPER_MODE", "wait")
 	session, err := manager.createSession(project.ID, "anthropic/claude", "high")
 	if err != nil {
 		t.Fatal(err)
@@ -90,18 +83,19 @@ func TestSessionMetadataPersistsAndCanResume(t *testing.T) {
 	if !session.info().Running {
 		t.Fatal("session should be running")
 	}
-	session.stop()
-	select {
-	case <-session.process.waitDone:
-	case <-time.After(3 * time.Second):
-		t.Fatal("session did not stop")
+	if info := session.info(); info.Model != "anthropic/claude" || info.ThinkingLevel != "high" {
+		t.Fatalf("session metadata=%+v", info)
 	}
-	deadline := time.Now().Add(time.Second)
+	session.stop()
+	deadline := time.Now().Add(3 * time.Second)
 	for session.info().Running && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
+	if session.info().Running {
+		t.Fatal("session did not stop")
+	}
 
-	reloaded, err := newPiSessionManager("pi", "model", statePath, "")
+	reloaded, err := newPiSessionManager("pi", "model", statePath, "", fakeACPRegistry(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,37 +105,9 @@ func TestSessionMetadataPersistsAndCanResume(t *testing.T) {
 	}
 }
 
-func TestSessionStopsAfterIdleTimeout(t *testing.T) {
-	manager, err := newPiSessionManager("pi", "model", filepath.Join(t.TempDir(), "state.json"), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	project, err := manager.addProject("project", t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	manager.idleTimeout = 20 * time.Millisecond
-	manager.start = func(_ context.Context, _, _, _, _, _, _ string) (*piProcess, error) {
-		return startTestProcess(context.Background(), t.TempDir())
-	}
-	t.Setenv("LAY_PI_HELPER_MODE", "wait")
-	session, err := manager.createSession(project.ID, "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.After(time.Second)
-	for session.info().Running {
-		select {
-		case <-deadline:
-			t.Fatal("session did not stop after idle timeout")
-		case <-time.After(time.Millisecond):
-		}
-	}
-}
-
 func TestSessionArchiveStopsAndPersists(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.json")
-	manager, err := newPiSessionManager("pi", "model", statePath, "")
+	manager, err := newPiSessionManager("pi", "model", statePath, "", fakeACPRegistry(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,10 +115,6 @@ func TestSessionArchiveStopsAndPersists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager.start = func(_ context.Context, _, _, _, _, _, _ string) (*piProcess, error) {
-		return startTestProcess(context.Background(), t.TempDir())
-	}
-	t.Setenv("LAY_PI_HELPER_MODE", "wait")
 	session, err := manager.createSession(project.ID, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +129,7 @@ func TestSessionArchiveStopsAndPersists(t *testing.T) {
 	if _, err := manager.resumeSession(session.id); err == nil {
 		t.Fatal("archived session resumed")
 	}
-	reloaded, err := newPiSessionManager("pi", "model", statePath, "")
+	reloaded, err := newPiSessionManager("pi", "model", statePath, "", fakeACPRegistry(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,19 +157,6 @@ func TestLoadVersionOneState(t *testing.T) {
 		t.Fatalf("sessions=%+v err=%v", sessions, err)
 	}
 }
-func TestSessionPromptClaim(t *testing.T) {
-	session := &managedPiSession{}
-	if !session.claimPrompt("message-1") {
-		t.Fatal("first claim rejected")
-	}
-	if session.claimPrompt("message-1") {
-		t.Fatal("duplicate claim accepted")
-	}
-	session.releasePrompt("message-1")
-	if !session.claimPrompt("message-1") {
-		t.Fatal("released claim rejected")
-	}
-}
 
 func TestParseSessionCommandStrict(t *testing.T) {
 	valid := []string{
@@ -225,6 +174,9 @@ func TestParseSessionCommandStrict(t *testing.T) {
 		`{"type":"projects.list"}{}`,
 		`{"id":{},"type":"projects.list"}`,
 		`[]`,
+		`{"type":"prompt","message":"hello"}`,
+		`{"type":"get_messages"}`,
+		`{"type":"compact"}`,
 	}
 	for _, input := range invalid {
 		if _, err := parseSessionCommand([]byte(input)); err == nil {
@@ -233,17 +185,123 @@ func TestParseSessionCommandStrict(t *testing.T) {
 	}
 }
 
-func TestBoundedHistoryResponseRemovesImageData(t *testing.T) {
-	image := strings.Repeat("a", maxRelayHistoryResponse)
-	response := []byte(`{"id":"history","type":"response","command":"get_messages","success":true,"data":{"messages":[{"role":"user","content":[{"type":"text","text":"keep this"},{"type":"image","data":"` + image + `","mimeType":"image/jpeg"}]},{"role":"assistant","content":[{"type":"text","text":"reply"}]}]}}`)
-	bounded := boundedHistoryResponse(response)
-	if len(bounded) > maxRelayHistoryResponse {
-		t.Fatalf("response size=%d", len(bounded))
+func TestListAgentsOnlyCanonical(t *testing.T) {
+	manager, err := newPiSessionManager("pi", "model", filepath.Join(t.TempDir(), "state.json"), "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if bytes.Contains(bounded, []byte(image)) {
-		t.Fatal("image data remained in bounded history")
+	agents := manager.listAgents()
+	if len(agents) != 3 {
+		t.Fatalf("agents=%+v", agents)
 	}
-	if !bytes.Contains(bounded, []byte("keep this")) || !bytes.Contains(bounded, []byte("reply")) {
-		t.Fatalf("bounded=%s", bounded)
+	for _, agent := range agents {
+		switch agent["id"] {
+		case "pi", "codex", "claude":
+		default:
+			t.Fatalf("unexpected agent id: %v", agent["id"])
+		}
+	}
+}
+
+func fakeACPRegistry(t *testing.T) *agentRegistry {
+	t.Helper()
+	bin, err := filepath.Abs(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	npx := filepath.Join(dir, "npx")
+	script := "#!/bin/sh\nLAY_FAKE_ACP=1 exec " + shQuote(bin) + " -test.run=TestFakeACPHelper\n"
+	if err := os.WriteFile(npx, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return &agentRegistry{agents: map[string]agentSpec{
+		"pi": {Name: "Pi", Package: "pi-acp"},
+	}}
+}
+
+func shQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+// TestFakeACPHelper 是 fakeACPRegistry 启动的 ACP 假 agent：
+// 响应 initialize/session/new/session/load，并在 session/prompt 时
+// 发送一条 session/update 通知后回包。
+func TestFakeACPHelper(t *testing.T) {
+	if os.Getenv("LAY_FAKE_ACP") != "1" {
+		return
+	}
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
+	for scanner.Scan() {
+		var msg acpMessage
+		if json.Unmarshal(scanner.Bytes(), &msg) != nil || msg.Method == "" {
+			continue
+		}
+		switch msg.Method {
+		case "initialize":
+			_, _ = os.Stdout.Write(append(acpResponse(msg.ID, map[string]any{
+				"protocolVersion": 1,
+				"agentCapabilities": map[string]any{
+					"loadSession":        true,
+					"promptCapabilities": map[string]any{"image": true},
+				},
+				"agentInfo": map[string]any{"name": "fake-pi", "version": "0.1"},
+			}), '\n'))
+		case "session/new":
+			_, _ = os.Stdout.Write(append(acpResponse(msg.ID, map[string]any{"sessionId": "backend-" + randomID()}), '\n'))
+		case "session/load":
+			_, _ = os.Stdout.Write(append(acpResponse(msg.ID, map[string]any{"sessionId": acpParamsSessionID(msg.Params)}), '\n'))
+		case "session/prompt":
+			_, _ = os.Stdout.Write(append(acpNotification("session/update", map[string]any{
+				"sessionId": "backend-ignored",
+				"update": map[string]any{
+					"sessionUpdate": "agent_message_chunk",
+					"messageId":     string(msg.ID),
+					"content":       map[string]any{"type": "text", "text": "persistent-ok"},
+				},
+			}), '\n'))
+			_, _ = os.Stdout.Write(append(acpResponse(msg.ID, map[string]any{"stopReason": "end_turn"}), '\n'))
+		case "session/cancel":
+			_, _ = os.Stdout.Write(append(acpResponse(msg.ID, map[string]any{"stopReason": "cancelled"}), '\n'))
+		default:
+			_, _ = os.Stdout.Write(append(acpResponse(msg.ID, map[string]any{"ok": true}), '\n'))
+		}
+	}
+	os.Exit(0)
+}
+
+func acpParamsSessionID(raw json.RawMessage) string {
+	var params struct {
+		SessionID string `json:"sessionId"`
+	}
+	if json.Unmarshal(raw, &params) != nil {
+		return ""
+	}
+	return params.SessionID
+}
+
+func TestCountExternalMessage(t *testing.T) {
+	s := &managedPiSession{}
+	msg := func(kind string) json.RawMessage {
+		return json.RawMessage(`{"update":{"sessionUpdate":"` + kind + `"}}`)
+	}
+	// user -> assistant 计 1 条
+	s.countExternalMessage(msg("user_message_chunk"))
+	s.countExternalMessage(msg("agent_message_chunk"))
+	if s.messageCount != 1 {
+		t.Fatalf("expected 1, got %d", s.messageCount)
+	}
+	// 同一 assistant 后续 chunk 不重复计
+	s.countExternalMessage(msg("agent_message_chunk"))
+	if s.messageCount != 1 {
+		t.Fatalf("expected still 1, got %d", s.messageCount)
+	}
+	// 第二轮 user -> assistant 计 2
+	s.countExternalMessage(msg("user_message_chunk"))
+	s.countExternalMessage(msg("agent_thought_chunk"))
+	if s.messageCount != 2 {
+		t.Fatalf("expected 2, got %d", s.messageCount)
 	}
 }

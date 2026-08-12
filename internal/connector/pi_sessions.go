@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -18,27 +19,22 @@ import (
 )
 
 const (
-	hostStateVersion            = 2
-	maxProjects                 = 100
-	maxSessions                 = 500
-	managedPiSessionIdleTimeout = 30 * time.Minute
-	maxRelayHistoryResponse     = 192 * 1024
+	hostStateVersion = 2
+	maxProjects      = 100
+	maxSessions      = 500
 )
-
-type piProcessStarter func(context.Context, string, string, string, string, string, string) (*piProcess, error)
 
 type piSessionManager struct {
 	executable   string
+	registry     *agentRegistry
 	model        string
 	statePath    string
 	instructions string
-	start        piProcessStarter
 
-	mu          sync.Mutex
-	projects    map[string]projectInfo
-	sessions    map[string]*managedPiSession
-	idleTimeout time.Duration
-	closed      bool
+	mu       sync.Mutex
+	projects map[string]projectInfo
+	sessions map[string]*managedPiSession
+	closed   bool
 }
 
 type projectInfo struct {
@@ -64,61 +60,36 @@ type managedPiSession struct {
 	thinkingLevel string
 	archivedAt    time.Time
 
-	mu                  sync.Mutex
-	process             *piProcess
-	attached            *clientSocket
-	running             bool
-	exitCode            int
-	finish              chan struct{}
-	lastActivity        time.Time
-	idleTimer           *time.Timer
-	acceptedPromptIDs   map[string]struct{}
-	acceptedPromptOrder []string
+	mu       sync.Mutex
+	attached *clientSocket
+	running  bool
+	exitCode int
+
+	agentID               string
+	backendSessionID      string
+	acpRuntime            *acpProcess
+	externalInitResult    json.RawMessage
+	externalConfigOptions json.RawMessage
+	runtimeGeneration     uint64
+	messageCount          int
+	lastExternalRole      string
 }
 
 type piSessionInfo struct {
-	ID            string `json:"id"`
-	ProjectID     string `json:"projectId"`
-	Directory     string `json:"directory"`
-	CreatedAt     string `json:"createdAt"`
-	Model         string `json:"model,omitempty"`
-	ThinkingLevel string `json:"thinkingLevel,omitempty"`
-	ArchivedAt    string `json:"archivedAt,omitempty"`
-	Running       bool   `json:"running"`
-	Attached      bool   `json:"attached"`
-	ExitCode      int    `json:"exitCode,omitempty"`
-	MessageCount  int    `json:"messageCount"`
-	Title         string `json:"title,omitempty"`
-}
-
-func (s *managedPiSession) claimPrompt(id string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.acceptedPromptIDs == nil {
-		s.acceptedPromptIDs = make(map[string]struct{})
-	}
-	if _, exists := s.acceptedPromptIDs[id]; exists {
-		return false
-	}
-	if len(s.acceptedPromptOrder) >= 256 {
-		delete(s.acceptedPromptIDs, s.acceptedPromptOrder[0])
-		s.acceptedPromptOrder = s.acceptedPromptOrder[1:]
-	}
-	s.acceptedPromptIDs[id] = struct{}{}
-	s.acceptedPromptOrder = append(s.acceptedPromptOrder, id)
-	return true
-}
-
-func (s *managedPiSession) releasePrompt(id string) {
-	s.mu.Lock()
-	delete(s.acceptedPromptIDs, id)
-	for index, acceptedID := range s.acceptedPromptOrder {
-		if acceptedID == id {
-			s.acceptedPromptOrder = append(s.acceptedPromptOrder[:index], s.acceptedPromptOrder[index+1:]...)
-			break
-		}
-	}
-	s.mu.Unlock()
+	ID               string `json:"id"`
+	ProjectID        string `json:"projectId"`
+	Directory        string `json:"directory"`
+	CreatedAt        string `json:"createdAt"`
+	Model            string `json:"model,omitempty"`
+	ThinkingLevel    string `json:"thinkingLevel,omitempty"`
+	ArchivedAt       string `json:"archivedAt,omitempty"`
+	Running          bool   `json:"running"`
+	Attached         bool   `json:"attached"`
+	ExitCode         int    `json:"exitCode,omitempty"`
+	AgentID          string `json:"agentId,omitempty"`
+	BackendSessionID string `json:"backendSessionId,omitempty"`
+	MessageCount     int    `json:"messageCount"`
+	Title            string `json:"title,omitempty"`
 }
 
 type persistedHostState struct {
@@ -128,25 +99,30 @@ type persistedHostState struct {
 }
 
 type persistedSessionRecord struct {
-	ID            string `json:"id"`
-	ProjectID     string `json:"projectId"`
-	CreatedAt     string `json:"createdAt"`
-	Model         string `json:"model,omitempty"`
-	ThinkingLevel string `json:"thinkingLevel,omitempty"`
-	ArchivedAt    string `json:"archivedAt,omitempty"`
-	ExitCode      int    `json:"exitCode,omitempty"`
+	ID               string `json:"id"`
+	ProjectID        string `json:"projectId"`
+	CreatedAt        string `json:"createdAt"`
+	Model            string `json:"model,omitempty"`
+	ThinkingLevel    string `json:"thinkingLevel,omitempty"`
+	ArchivedAt       string `json:"archivedAt,omitempty"`
+	ExitCode         int    `json:"exitCode,omitempty"`
+	AgentID          string `json:"agentId,omitempty"`
+	BackendSessionID string `json:"backendSessionId,omitempty"`
+	MessageCount     int    `json:"messageCount,omitempty"`
 }
 
-func newPiSessionManager(executable, model, statePath, instructions string) (*piSessionManager, error) {
+func newPiSessionManager(executable, model, statePath, instructions string, registries ...*agentRegistry) (*piSessionManager, error) {
 	manager := &piSessionManager{
-		executable:  executable,
-		model:       model,
-		statePath:   statePath,
+		executable:   executable,
+		model:        model,
+		statePath:    statePath,
 		instructions: instructions,
-		start:       startPiProcess,
-		projects:    make(map[string]projectInfo),
-		idleTimeout: managedPiSessionIdleTimeout,
-		sessions:    make(map[string]*managedPiSession),
+		registry:     builtinAgentRegistry(),
+		projects:     make(map[string]projectInfo),
+		sessions:     make(map[string]*managedPiSession),
+	}
+	if len(registries) > 0 {
+		manager.registry = registries[0]
 	}
 	if err := manager.load(); err != nil {
 		return nil, err
@@ -187,9 +163,16 @@ func (m *piSessionManager) load() error {
 				return errors.New("invalid session in Host state file")
 			}
 		}
+		agentID := record.AgentID
+		if agentID == "" {
+			agentID = "pi"
+		} else {
+			agentID = canonicalAgentID(agentID)
+		}
 		m.sessions[record.ID] = &managedPiSession{
 			manager: m, id: record.ID, projectID: record.ProjectID, directory: project.Directory,
 			createdAt: createdAt, model: record.Model, thinkingLevel: record.ThinkingLevel, archivedAt: archivedAt, exitCode: record.ExitCode,
+			agentID: agentID, backendSessionID: record.BackendSessionID, messageCount: record.MessageCount,
 		}
 	}
 	return nil
@@ -208,7 +191,7 @@ func (m *piSessionManager) saveLocked() error {
 	}
 	for _, session := range m.sessions {
 		info := session.info()
-		state.Sessions = append(state.Sessions, persistedSessionRecord{ID: info.ID, ProjectID: info.ProjectID, CreatedAt: info.CreatedAt, Model: info.Model, ThinkingLevel: info.ThinkingLevel, ArchivedAt: info.ArchivedAt, ExitCode: info.ExitCode})
+		state.Sessions = append(state.Sessions, persistedSessionRecord{ID: info.ID, ProjectID: info.ProjectID, CreatedAt: info.CreatedAt, Model: info.Model, ThinkingLevel: info.ThinkingLevel, ArchivedAt: info.ArchivedAt, ExitCode: info.ExitCode, AgentID: info.AgentID, BackendSessionID: info.BackendSessionID, MessageCount: info.MessageCount})
 	}
 	sort.Slice(state.Projects, func(i, j int) bool { return state.Projects[i].CreatedAt < state.Projects[j].CreatedAt })
 	sort.Slice(state.Sessions, func(i, j int) bool { return state.Sessions[i].CreatedAt < state.Sessions[j].CreatedAt })
@@ -224,6 +207,24 @@ func (m *piSessionManager) saveLocked() error {
 		return err
 	}
 	return os.Rename(temporary, m.statePath)
+}
+
+func (m *piSessionManager) listAgents() []map[string]any {
+	result := make([]map[string]any, 0, 3)
+	if m.registry == nil {
+		return result
+	}
+	for _, id := range []string{"pi", "codex", "claude"} {
+		spec, ok := m.registry.lookup(id)
+		if !ok {
+			continue
+		}
+		if _, err := m.registry.resolve(id); err != nil {
+			continue
+		}
+		result = append(result, map[string]any{"id": id, "name": spec.Name})
+	}
+	return result
 }
 
 func (m *piSessionManager) listProjects() []projectSummary {
@@ -329,7 +330,11 @@ func (m *piSessionManager) listSessions(projectID string) ([]piSessionInfo, erro
 	return result, nil
 }
 
-func (m *piSessionManager) createSession(projectID, model, thinkingLevel string) (*managedPiSession, error) {
+func (m *piSessionManager) createSession(projectID, model, thinkingLevel string, agentIDs ...string) (*managedPiSession, error) {
+	agentID := "pi"
+	if len(agentIDs) > 0 && agentIDs[0] != "" {
+		agentID = canonicalAgentID(agentIDs[0])
+	}
 	if model != "" && !validControlValue(model) {
 		return nil, errors.New("model is invalid")
 	}
@@ -354,25 +359,43 @@ func (m *piSessionManager) createSession(projectID, model, thinkingLevel string)
 		model = m.model
 	}
 	id := randomID()
-	process, err := m.start(context.Background(), m.executable, project.Directory, model, id, thinkingLevel, m.instructions)
-	if err != nil {
-		m.mu.Unlock()
-		return nil, fmt.Errorf("start Pi: %w", err)
-	}
+	m.mu.Unlock()
+	now := time.Now()
 	session := &managedPiSession{
-		manager: m, id: id, projectID: projectID, directory: project.Directory, createdAt: time.Now(), model: model, thinkingLevel: thinkingLevel, process: process, running: true,
-		finish: make(chan struct{}), lastActivity: time.Now(),
+		manager: m, id: id, projectID: projectID, directory: project.Directory, createdAt: now,
+		model: model, thinkingLevel: thinkingLevel, agentID: agentID, running: true,
 	}
-	session.resetIdleTimerLocked(process)
-	m.sessions[id] = session
+	started, runtime, backendID, err := m.startExternalSessionLocked(agentID, projectID, project.Directory, id, session)
+	if err != nil {
+		return nil, err
+	}
+	session.mu.Lock()
+	session.backendSessionID = backendID
+	session.mu.Unlock()
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		runtime.close()
+		return nil, errors.New("Host is stopping")
+	}
+	if _, ok := m.projects[projectID]; !ok {
+		m.mu.Unlock()
+		runtime.close()
+		return nil, errors.New("project not found")
+	}
+	if len(m.sessions) >= maxSessions {
+		m.mu.Unlock()
+		runtime.close()
+		return nil, errors.New("session limit reached")
+	}
+	m.sessions[id] = started
 	if err = m.saveLocked(); err != nil {
 		delete(m.sessions, id)
 		m.mu.Unlock()
-		process.close()
+		runtime.close()
 		return nil, err
 	}
 	m.mu.Unlock()
-	go session.readOutput(process)
 	return session, nil
 }
 
@@ -398,23 +421,224 @@ func (m *piSessionManager) resumeSession(id string) (*managedPiSession, error) {
 		m.mu.Unlock()
 		return session, nil
 	}
-	process, err := m.start(context.Background(), m.executable, session.directory, session.model, session.id, session.thinkingLevel, "")
-	if err != nil {
-		session.mu.Unlock()
-		m.mu.Unlock()
-		return nil, fmt.Errorf("start Pi: %w", err)
-	}
-	session.process = process
-	session.running = true
-	session.exitCode = 0
-	session.finish = make(chan struct{})
-	session.lastActivity = time.Now()
-	session.resetIdleTimerLocked(process)
 	session.mu.Unlock()
 	m.mu.Unlock()
-	go session.readOutput(process)
+	runtime, err := m.startExternalRuntime(session)
+	if err == nil {
+		// startExternalProcessFor owns the runtime generation. Do not
+		// resurrect a runtime that exited during resume.
+		session.mu.Lock()
+		if session.running {
+			session.acpRuntime = runtime
+		}
+		session.mu.Unlock()
+	}
+	if err != nil {
+		return nil, err
+	}
 	_ = m.save()
 	return session, nil
+}
+
+func (m *piSessionManager) startExternalProcessFor(agentID, cwd, layID string, target *managedPiSession) (*managedPiSession, *acpProcess, error) {
+	if m.registry == nil {
+		return nil, nil, fmt.Errorf("ACP agent registry is unavailable")
+	}
+	argv, err := m.registry.resolve(agentID)
+	if err != nil {
+		return nil, nil, err
+	}
+	session := target
+	if session == nil {
+		session = &managedPiSession{manager: m, id: layID, directory: cwd, agentID: agentID, running: true}
+	}
+	generation := uint64(1)
+	session.mu.Lock()
+	if target != nil {
+		target.runtimeGeneration++
+		generation = target.runtimeGeneration
+		session.running = true
+		session.exitCode = 0
+	} else {
+		session.runtimeGeneration = generation
+	}
+	session.mu.Unlock()
+	runtime, err := startACPProcess(context.Background(), argv, cwd, nil, func(message acpMessage) {
+		session.publishExternal(message)
+	}, func(exitErr error) {
+		session.externalExit(generation, exitErr)
+	})
+	if err != nil {
+		if target != nil {
+			session.mu.Lock()
+			if session.runtimeGeneration == generation {
+				session.running = false
+			}
+			session.mu.Unlock()
+		}
+		return nil, nil, fmt.Errorf("start ACP agent: %w", err)
+	}
+	session.mu.Lock()
+	if session.runtimeGeneration == generation && session.running {
+		session.acpRuntime = runtime
+	}
+	session.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	initID := json.RawMessage(`"lay-init"`)
+	response, err := runtime.request(ctx, initID, "initialize", map[string]any{
+		"protocolVersion": 1,
+		"clientCapabilities": map[string]any{
+			"elicitation": map[string]any{"form": map[string]any{}},
+		},
+	})
+	if err != nil {
+		runtime.close()
+		return nil, nil, fmt.Errorf("ACP initialize: %w", err)
+	}
+	session.mu.Lock()
+	if session.runtimeGeneration == generation && session.running {
+		session.externalInitResult = append(json.RawMessage(nil), response.Result...)
+	}
+	session.mu.Unlock()
+	return session, runtime, nil
+}
+
+func (m *piSessionManager) startExternalSessionLocked(agentID, projectID, cwd, layID string, target *managedPiSession) (*managedPiSession, *acpProcess, string, error) {
+	session, runtime, err := m.startExternalProcessFor(agentID, cwd, layID, target)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	response, err := runtime.request(ctx, json.RawMessage(`"lay-session-new"`), "session/new", map[string]any{
+		"cwd":        cwd,
+		"mcpServers": []any{},
+	})
+	if err != nil {
+		runtime.close()
+		return nil, nil, "", fmt.Errorf("ACP session/new: %w", err)
+	}
+	var result struct {
+		SessionID     string          `json:"sessionId"`
+		ConfigOptions json.RawMessage `json:"configOptions"`
+	}
+	if json.Unmarshal(response.Result, &result) != nil || result.SessionID == "" {
+		runtime.close()
+		return nil, nil, "", errors.New("ACP session/new returned no sessionId")
+	}
+	if len(result.ConfigOptions) > 0 && string(result.ConfigOptions) != "null" {
+		session.mu.Lock()
+		session.externalConfigOptions = append(json.RawMessage(nil), result.ConfigOptions...)
+		session.mu.Unlock()
+	}
+	return session, runtime, result.SessionID, nil
+}
+
+func (m *piSessionManager) startExternalRuntime(session *managedPiSession) (*acpProcess, error) {
+	session.mu.Lock()
+	backendID, cwd := session.backendSessionID, session.directory
+	session.mu.Unlock()
+	_, runtime, err := m.startExternalProcessFor(session.agentID, cwd, session.id, session)
+	if err != nil {
+		return nil, err
+	}
+	if backendID == "" {
+		runtime.close()
+		return nil, errors.New("ACP session/load requires a persisted backend session ID")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err = runtime.request(ctx, json.RawMessage(`"lay-session-load"`), "session/load", map[string]any{"sessionId": backendID, "cwd": cwd, "mcpServers": []any{}})
+	if err != nil {
+		// 空会话/无历史（如 codex 新建会话）load 报错属正常，视为恢复成功。
+		if !looksLikeEmptySessionLoad(err) {
+			runtime.close()
+			return nil, fmt.Errorf("ACP session/load: %w", err)
+		}
+	}
+	if runtime.isClosed() {
+		return nil, errors.New("ACP agent exited while loading session")
+	}
+	return runtime, nil
+}
+
+func (s *managedPiSession) externalExit(generation uint64, err error) {
+	s.mu.Lock()
+	if generation != s.runtimeGeneration || !s.running {
+		s.mu.Unlock()
+		return
+	}
+	s.running = false
+	s.exitCode = 1
+	s.acpRuntime = nil
+	socket := s.attached
+	s.attached = nil
+	s.mu.Unlock()
+	_ = s.manager.save()
+	if socket != nil {
+		_ = socket.json(bridgeProcessExit{Type: "bridge.process_exit", ExitCode: s.exitCode, Recoverable: true})
+	}
+	_ = err
+}
+
+func (s *managedPiSession) snapshotExternalRuntime() *acpProcess {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.acpRuntime
+}
+
+func (s *managedPiSession) publishExternal(message acpMessage) {
+	s.mu.Lock()
+	socket, runtime := s.attached, s.acpRuntime
+	layID, backendID := s.id, s.backendSessionID
+	s.mu.Unlock()
+	if message.Method == "" && len(message.ID) > 0 {
+		log.Printf("[lay] acp resp to client id=%s err=%v result=%s", string(message.ID), message.Error, string(message.Result))
+	}
+	if socket == nil {
+		if runtime != nil && message.Method != "" && len(message.ID) > 0 {
+			_ = runtime.respond(message.ID, nil, &acpError{Code: -32000, Message: "no client is attached to the external ACP session"})
+		}
+		return
+	}
+	// backend 的 config_option_update 使用 thought_level，回写给移动端时转回 thinkingLevel。
+	if message.Method == "session/update" {
+		message.Params = rewriteUpdateConfigOptionID(message.Params)
+		s.countExternalMessage(message.Params)
+	}
+	message = rewriteExternalToMobile(message, layID, backendID)
+	data, err := json.Marshal(message)
+	if err == nil {
+		if socket.write(1, data) != nil {
+			s.detach(socket)
+		}
+	}
+}
+
+// countExternalMessage 统计 ACP 会话的消息数：
+// user_message_chunk 后紧跟 agent_message_chunk 计为一条对话，
+// 流式增量（同一 assistant 的多个 chunk）不重复计数。
+func (s *managedPiSession) countExternalMessage(params json.RawMessage) {
+	var payload struct {
+		Update struct {
+			SessionUpdate string `json:"sessionUpdate"`
+		} `json:"update"`
+	}
+	if json.Unmarshal(params, &payload) != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch payload.Update.SessionUpdate {
+	case "user_message_chunk":
+		s.lastExternalRole = "user"
+	case "agent_message_chunk", "agent_thought_chunk":
+		if s.lastExternalRole == "user" {
+			s.messageCount++
+		}
+		s.lastExternalRole = "assistant"
+	}
 }
 
 func (m *piSessionManager) get(id string) (*managedPiSession, bool) {
@@ -496,8 +720,19 @@ func (s *managedPiSession) info() piSessionInfo {
 	if !s.archivedAt.IsZero() {
 		archivedAt = s.archivedAt.UTC().Format(time.RFC3339)
 	}
-	stats := readSessionStats(s.id)
-	return piSessionInfo{ID: s.id, ProjectID: s.projectID, Directory: s.directory, CreatedAt: s.createdAt.UTC().Format(time.RFC3339), Model: s.model, ThinkingLevel: s.thinkingLevel, ArchivedAt: archivedAt, Running: s.running, Attached: s.attached != nil, ExitCode: s.exitCode, MessageCount: stats.count, Title: stats.firstUser}
+	// 外部 ACP 会话用 backend sessionId 对应 pi 的会话文件（Lay id 是本地随机 id，
+	// 匹配不到 pi 的 <timestamp>_<pi-session-id>.jsonl）。旧版 pi-rpc 会话无 backend id，
+	// 回退用本地 id。
+	sessionID := s.backendSessionID
+	if sessionID == "" {
+		sessionID = s.id
+	}
+	stats := readSessionStats(sessionID)
+	count := stats.count
+	if s.messageCount > count {
+		count = s.messageCount
+	}
+	return piSessionInfo{ID: s.id, ProjectID: s.projectID, Directory: s.directory, CreatedAt: s.createdAt.UTC().Format(time.RFC3339), Model: s.model, ThinkingLevel: s.thinkingLevel, ArchivedAt: archivedAt, Running: s.running, Attached: s.attached != nil, ExitCode: s.exitCode, AgentID: s.agentID, BackendSessionID: s.backendSessionID, MessageCount: count, Title: stats.firstUser}
 }
 
 type sessionFileStats struct {
@@ -562,61 +797,6 @@ func readSessionStats(sessionID string) sessionFileStats {
 	return stats
 }
 
-func (s *managedPiSession) readOutput(process *piProcess) {
-	s.mu.Lock()
-	finish := s.finish
-	s.mu.Unlock()
-	defer func() {
-		if finish != nil {
-			close(finish)
-		}
-	}()
-	reader := newLFJSONReader(process.stdout, piRPCMaxLine)
-	for {
-		line, err := reader.next()
-		if err != nil {
-			break
-		}
-		s.publish(process, line)
-	}
-	<-process.waitDone
-	s.mu.Lock()
-	if s.process != process {
-		s.mu.Unlock()
-		return
-	}
-	s.running = false
-	s.exitCode = exitCode(process.waitErr)
-	if s.idleTimer != nil {
-		s.idleTimer.Stop()
-		s.idleTimer = nil
-	}
-	socket := s.attached
-	s.attached = nil
-	s.mu.Unlock()
-	_ = s.manager.save()
-	if socket != nil {
-		_ = socket.json(bridgeProcessExit{Type: "bridge.process_exit", ExitCode: s.exitCode, Recoverable: true})
-	}
-}
-
-func (s *managedPiSession) publish(process *piProcess, line []byte) {
-	s.mu.Lock()
-	if s.process != process {
-		s.mu.Unlock()
-		return
-	}
-	s.lastActivity = time.Now()
-	s.resetIdleTimerLocked(process)
-	socket := s.attached
-	s.mu.Unlock()
-	s.updateFromPiResponse(line)
-	line = boundedHistoryResponse(line)
-	if socket != nil && socket.write(1, line) != nil {
-		s.detach(socket)
-	}
-}
-
 func (s *managedPiSession) attach(socket *clientSocket) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -628,8 +808,6 @@ func (s *managedPiSession) attach(socket *clientSocket) error {
 	}
 	previous := s.attached
 	s.attached = socket
-	s.lastActivity = time.Now()
-	s.resetIdleTimerLocked(s.process)
 	if previous != nil && previous != socket {
 		previous.close(1000, "session attached elsewhere")
 	}
@@ -644,198 +822,14 @@ func (s *managedPiSession) detach(socket *clientSocket) {
 	s.mu.Unlock()
 }
 
-func (s *managedPiSession) write(command []byte) error {
-	s.mu.Lock()
-	process := s.process
-	running := s.running
-	if running && process != nil {
-		s.lastActivity = time.Now()
-		s.resetIdleTimerLocked(process)
-	}
-	s.mu.Unlock()
-	if !running || process == nil {
-		return errors.New("session is not running")
-	}
-	return process.writeJSON(command)
-}
-
-func (s *managedPiSession) updateFromPiResponse(line []byte) {
-	var response struct {
-		Type    string `json:"type"`
-		Command string `json:"command"`
-		Success bool   `json:"success"`
-		Data    struct {
-			Model         json.RawMessage `json:"model"`
-			ThinkingLevel string          `json:"thinkingLevel"`
-		} `json:"data"`
-	}
-	if json.Unmarshal(line, &response) != nil || response.Type != "response" || !response.Success || (response.Command != "get_state" && response.Command != "set_model" && response.Command != "set_thinking_level") {
-		return
-	}
-	model, ok := piResponseModel(response.Data.Model)
-	if !ok || response.Data.ThinkingLevel != "" && !validThinkingLevel(response.Data.ThinkingLevel) {
-		return
-	}
-	s.mu.Lock()
-	changed := false
-	if model != "" && model != s.model {
-		s.model = model
-		changed = true
-	}
-	if response.Data.ThinkingLevel != "" && response.Data.ThinkingLevel != s.thinkingLevel {
-		s.thinkingLevel = response.Data.ThinkingLevel
-		changed = true
-	}
-	s.mu.Unlock()
-	if changed {
-		_ = s.manager.save()
-	}
-}
-
-func piResponseModel(raw json.RawMessage) (string, bool) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return "", true
-	}
-	var model string
-	if json.Unmarshal(raw, &model) == nil {
-		return model, validControlValue(model)
-	}
-	var option struct {
-		Provider string `json:"provider"`
-		ID       string `json:"id"`
-		ModelID  string `json:"modelId"`
-	}
-	if json.Unmarshal(raw, &option) != nil || !validControlValue(option.Provider) {
-		return "", false
-	}
-	if option.ID == "" {
-		option.ID = option.ModelID
-	}
-	if !validControlValue(option.ID) {
-		return "", false
-	}
-	return option.Provider + "/" + option.ID, true
-}
-
-func boundedHistoryResponse(line []byte) []byte {
-	if len(line) <= maxRelayHistoryResponse {
-		return line
-	}
-	var envelope struct {
-		ID      json.RawMessage `json:"id"`
-		Type    string          `json:"type"`
-		Command string          `json:"command"`
-		Success bool            `json:"success"`
-		Data    struct {
-			Messages []json.RawMessage `json:"messages"`
-		} `json:"data"`
-	}
-	if json.Unmarshal(line, &envelope) != nil || envelope.Type != "response" || envelope.Command != "get_messages" || !envelope.Success {
-		return line
-	}
-	for index, raw := range envelope.Data.Messages {
-		envelope.Data.Messages[index] = withoutHistoryImageData(raw)
-	}
-	for len(envelope.Data.Messages) > 0 {
-		bounded, err := json.Marshal(envelope)
-		if err != nil {
-			return line
-		}
-		if len(bounded) <= maxRelayHistoryResponse {
-			return bounded
-		}
-		envelope.Data.Messages = envelope.Data.Messages[1:]
-	}
-	bounded, err := json.Marshal(envelope)
-	if err != nil {
-		return line
-	}
-	return bounded
-}
-
-func withoutHistoryImageData(raw json.RawMessage) json.RawMessage {
-	var message map[string]json.RawMessage
-	if json.Unmarshal(raw, &message) != nil {
-		return raw
-	}
-	var parts []json.RawMessage
-	if json.Unmarshal(message["content"], &parts) != nil {
-		return raw
-	}
-	changed := false
-	for index, part := range parts {
-		var content map[string]json.RawMessage
-		if json.Unmarshal(part, &content) != nil || string(content["type"]) != `"image"` {
-			continue
-		}
-		if _, ok := content["data"]; !ok {
-			continue
-		}
-		delete(content, "data")
-		bounded, err := json.Marshal(content)
-		if err != nil {
-			return raw
-		}
-		parts[index] = bounded
-		changed = true
-	}
-	if !changed {
-		return raw
-	}
-	bounded, err := json.Marshal(parts)
-	if err != nil {
-		return raw
-	}
-	message["content"] = bounded
-	bounded, err = json.Marshal(message)
-	if err != nil {
-		return raw
-	}
-	return bounded
-}
-
 func (s *managedPiSession) stop() {
 	s.mu.Lock()
-	process := s.process
-	running := s.running
-	finish := s.finish
-	if s.idleTimer != nil {
-		s.idleTimer.Stop()
-		s.idleTimer = nil
-	}
+	runtime := s.acpRuntime
 	s.mu.Unlock()
-	if running && process != nil {
-		process.close()
-		if finish != nil {
-			<-finish
-		}
+	if runtime != nil {
+		runtime.close()
 	}
 }
-
-func (s *managedPiSession) resetIdleTimerLocked(process *piProcess) {
-	if s.idleTimer != nil {
-		s.idleTimer.Stop()
-	}
-	timeout := s.manager.idleTimeout
-	s.idleTimer = time.AfterFunc(timeout, func() { s.stopIfIdle(process) })
-}
-
-func (s *managedPiSession) stopIfIdle(process *piProcess) {
-	s.mu.Lock()
-	if !s.running || s.process != process {
-		s.mu.Unlock()
-		return
-	}
-	remaining := s.manager.idleTimeout - time.Since(s.lastActivity)
-	if remaining > 0 {
-		s.idleTimer = time.AfterFunc(remaining, func() { s.stopIfIdle(process) })
-		s.mu.Unlock()
-		return
-	}
-	s.mu.Unlock()
-	process.close()
-}
-
 func validateDirectory(value string) (string, error) {
 	value = strings.TrimSpace(value)
 	if value == "" || !filepath.IsAbs(value) {
