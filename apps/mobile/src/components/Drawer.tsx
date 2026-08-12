@@ -1,6 +1,7 @@
 import { ChevronRight, FolderOpen, Laptop } from "lucide-react-native";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Animated, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useEffect, useState, type ReactNode } from "react";
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import Animated, { useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Host, Project } from "../domain/types";
 import { useColors } from "../theme";
@@ -29,7 +30,7 @@ export function Drawer({
   const c = useColors();
   const insets = useSafeAreaInsets();
   const [expandedHosts, setExpandedHosts] = useState<Record<string, boolean>>({});
-  const slide = useRef(new Animated.Value(-320)).current;
+  const slide = useSharedValue(-320);
 
   useEffect(() => {
     if (visible) {
@@ -37,10 +38,14 @@ export function Drawer({
         if (selectedHostId && prev[selectedHostId] !== false) return prev;
         return selectedHostId ? { ...prev, [selectedHostId]: true } : prev;
       });
-      slide.setValue(-320);
-      Animated.timing(slide, { toValue: 0, duration: 220, useNativeDriver: true }).start();
+      slide.value = -320;
+      slide.value = withSpring(0, { damping: 24, stiffness: 260, mass: 0.8 });
     }
   }, [visible, selectedHostId, slide]);
+
+  const drawerStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: slide.value }],
+  }));
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -50,11 +55,11 @@ export function Drawer({
           style={[
             styles.drawer,
             {
-              transform: [{ translateX: slide }],
               backgroundColor: c.surface,
               borderRightColor: c.border,
               paddingTop: insets.top + 12,
             },
+            drawerStyle,
           ]}
         >
           <Text style={[styles.title, { color: c.text }]}>{title}</Text>

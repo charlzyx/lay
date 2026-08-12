@@ -5,6 +5,7 @@ import Animated, {
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
+  withSpring,
   withTiming,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -12,6 +13,7 @@ import { useColors } from "../theme";
 
 const CLOSE_DISTANCE = 96;
 const CLOSE_VELOCITY = 1.2;
+const SPRING = { damping: 32, stiffness: 300, mass: 0.9 };
 type BottomSheetProps = {
   visible: boolean;
   title: string;
@@ -31,7 +33,7 @@ export function BottomSheet({ visible, title, onClose, children, footer }: Botto
     if (visible) {
       setMounted(true);
       dragY.value = 0;
-      progress.value = withTiming(1, { duration: 220 });
+      progress.value = withSpring(1, SPRING);
       return;
     }
 
@@ -57,14 +59,14 @@ export function BottomSheet({ visible, title, onClose, children, footer }: Botto
         },
         onPanResponderRelease: (_, gesture) => {
           if (gesture.dy > CLOSE_DISTANCE || gesture.vy > CLOSE_VELOCITY) {
-            dragY.value = withTiming(0, { duration: 120 });
+            dragY.value = withSpring(0, SPRING);
             onClose();
             return;
           }
-          dragY.value = withTiming(0, { duration: 180 });
+          dragY.value = withSpring(0, SPRING);
         },
         onPanResponderTerminate: () => {
-          dragY.value = withTiming(0, { duration: 180 });
+          dragY.value = withSpring(0, SPRING);
         },
       }),
     [dragY, onClose],

@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View, type ViewStyle } from "react-native";
 import Animated, {
   cancelAnimation,
   interpolate,
@@ -36,10 +36,10 @@ function LoadingDot({ delay }: { delay: number }) {
   return <Animated.View style={[styles.dot, { backgroundColor: c.accent }, animatedStyle]} />;
 }
 
-export function LoadingDots({ label }: { label: string }) {
+export function LoadingDots({ label, style }: { label: string; style?: ViewStyle }) {
   const c = useColors();
   return (
-    <View style={styles.wrap} accessibilityRole="progressbar" accessibilityLabel={label}>
+    <View style={[styles.wrap, style]} accessibilityRole="progressbar" accessibilityLabel={label}>
       <View style={styles.dots}>
         <LoadingDot delay={0} />
         <LoadingDot delay={140} />

@@ -1,7 +1,7 @@
 import { LinearGradient } from "expo-linear-gradient";
 import { Eye, EyeOff } from "lucide-react-native";
 import { useEffect, useState } from "react";
-import { radii } from "../theme";
+import { radii, shade, useColors } from "../theme";
 import {
   KeyboardAvoidingView,
   Platform,
@@ -39,6 +39,7 @@ export function Login({
   const [fallback, setFallback] = useState(!locked);
   const [showPassword, setShowPassword] = useState(false);
   const insets = useSafeAreaInsets();
+  const c = useColors();
   useEffect(() => setFallback(!locked), [locked]);
 
   return (
@@ -50,7 +51,7 @@ export function Login({
       >
         <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           <LinearGradient
-            colors={["#211b80", "#5630dc", "#9a72ee"]}
+            colors={[shade(c.accent, -0.55), c.accent, shade(c.accent, 0.28)]}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 1 }}
             style={[styles.hero, { paddingTop: insets.top + 20 }]}

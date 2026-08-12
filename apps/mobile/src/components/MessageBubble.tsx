@@ -1,7 +1,7 @@
 import * as Clipboard from "expo-clipboard";
 import { Check, ChevronRight, Clock, Copy, Zap } from "lucide-react-native";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, Image, Pressable, StyleSheet, Text, View, type AlertButton } from "react-native";
 import type { ChatMessage, ToolCall, ToolResult } from "../domain/types";
 import { useColors } from "../theme";
 import { Markdown } from "./Markdown";
@@ -159,6 +159,22 @@ export const MessageBubble = memo(function MessageBubble({
     );
 
   const isUser = role === "user";
+  const handleUserLongPress = useCallback(() => {
+    if (!body) return;
+    const actions: AlertButton[] = [
+      {
+        text: "复制",
+        onPress: () => {
+          Clipboard.setStringAsync(body);
+        },
+      },
+    ];
+    if (onEditMessage && queued !== "steer") {
+      actions.push({ text: "编辑", onPress: () => onEditMessage(message) });
+    }
+    actions.push({ text: "取消", style: "cancel" });
+    Alert.alert("消息操作", undefined, actions);
+  }, [body, message, onEditMessage, queued]);
   return (
     <Pressable
       style={[
@@ -168,11 +184,7 @@ export const MessageBubble = memo(function MessageBubble({
         isUser ? styles.userWrap : styles.assistantWrap,
       ]}
       onLongPress={
-        isUser && onEditMessage && queued !== "steer"
-          ? () => onEditMessage(message)
-          : !isUser && body
-            ? revealCopy
-            : undefined
+        isUser ? handleUserLongPress : body ? revealCopy : undefined
       }
     >
       <View

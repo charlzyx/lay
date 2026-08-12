@@ -28,9 +28,10 @@ import type {
 } from "../domain/types";
 import { useEffect, useRef, useState } from "react";
 import { useColors } from "../theme";
-import { Chip } from "./Chip";
+import { BottomSheet } from "./BottomSheet";
 import { Empty } from "./Empty";
-import { LoadingDots } from "./LoadingDots";
+import { Select } from "./Select";
+import { Skeleton } from "./ui/skeleton";
 import { MessageBubble } from "./MessageBubble";
 
 export function Chat({
@@ -222,7 +223,17 @@ export function Chat({
         }}
         ListEmptyComponent={
           loadingHistory ? (
-            <LoadingDots label="正在加载会话…" />
+            <View style={styles.skeletonWrap}>
+              <Skeleton
+                height={44}
+                color={c.userBubble}
+                style={{ width: "62%", alignSelf: "flex-end", borderRadius: 16, borderBottomRightRadius: 4 }}
+              />
+              <Skeleton height={13} color={c.selected} style={{ width: "100%", borderRadius: 6 }} />
+              <Skeleton height={13} color={c.selected} style={{ width: "80%", borderRadius: 6 }} />
+              <Skeleton height={13} color={c.selected} style={{ width: "92%", borderRadius: 6 }} />
+              <Skeleton height={13} color={c.selected} style={{ width: "58%", borderRadius: 6 }} />
+            </View>
           ) : (
             <Empty text="输入一条消息开始对话。" />
           )
@@ -264,34 +275,6 @@ export function Chat({
       ) : null}
 
       <View style={styles.composer}>
-        {settingsOpen && (
-          <View style={[styles.settingsDrawer, { backgroundColor: c.surface }]}>
-            <View style={styles.drawerHeader}>
-              <Text style={[styles.drawerTitle, { color: c.text }]}>会话设置</Text>
-              <Pressable onPress={() => setSettingsOpen(false)} accessibilityLabel="关闭会话设置">
-                <ChevronDown color={c.muted} size={20} />
-              </Pressable>
-            </View>
-            {configOptions.map((item) => (
-              <View key={item.id}>
-                <Text style={[styles.drawerLabel, { color: c.muted }]}>{item.name}</Text>
-                <View style={styles.configChips}>
-                  {item.options.map((option) => {
-                    const value = option.value;
-                    return (
-                      <Chip
-                        key={value}
-                        active={item.currentValue === value}
-                        label={option.name || value}
-                        onPress={() => onSelectConfig(item.id, value)}
-                      />
-                    );
-                  })}
-                </View>
-              </View>
-            ))}
-          </View>
-        )}
         {images.length > 0 && (
           <ScrollView horizontal contentContainerStyle={styles.attachments}>
             {images.map((image) => (
@@ -358,12 +341,33 @@ export function Chat({
           </View>
         </View>
       </View>
+      <BottomSheet
+        visible={settingsOpen}
+        title="会话设置"
+        onClose={() => setSettingsOpen(false)}
+      >
+        <View style={styles.settingsList}>
+          {configOptions.map((item) => (
+            <Select
+              key={item.id}
+              label={item.name}
+              value={item.currentValue}
+              options={item.options.map((option) => ({
+                label: option.name || option.value,
+                value: option.value,
+              }))}
+              onChange={(value) => onSelectConfig(item.id, value)}
+            />
+          ))}
+        </View>
+      </BottomSheet>
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
+  skeletonWrap: { gap: 10, padding: 16 },
   header: {
     minHeight: 58,
     paddingHorizontal: 10,
@@ -382,12 +386,8 @@ const styles = StyleSheet.create({
   list: { flex: 1 },
   messages: { flexGrow: 1, paddingHorizontal: 14, paddingVertical: 18 },
   composer: { paddingHorizontal: 14, paddingTop: 8, paddingBottom: 12, gap: 9 },
-  settingsDrawer: { borderRadius: 18, padding: 14, gap: 9 },
-  drawerHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  drawerTitle: { fontSize: 15, fontWeight: "700" },
-  drawerLabel: { fontSize: 12, fontWeight: "600" },
+  settingsList: { paddingHorizontal: 20, paddingBottom: 8, gap: 10 },
   chips: { gap: 7 },
-  configChips: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
   attachments: { gap: 8, paddingHorizontal: 4 },
   thumb: { width: 58, height: 58, borderRadius: 10 },
   remove: {

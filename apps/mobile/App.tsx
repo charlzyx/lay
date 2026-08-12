@@ -12,6 +12,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import Animated, { FadeIn, SlideInRight } from "react-native-reanimated";
 
 import {
   loadChatCache,
@@ -63,7 +64,7 @@ import type {
 import { useAppState } from "./src/hooks/useAppState";
 import { useTunnel } from "./src/hooks/useTunnel";
 import { api, relayBases, type User as ApiUser } from "./src/api";
-import { ColorContext, palettes } from "./src/theme";
+import { ColorContext, makePalettes } from "./src/theme";
 import {
   clearSession,
   loadEndpoint,
@@ -710,7 +711,7 @@ export default function App() {
 
   const installUpdate = useCallback(() => {
     if (!availableUpdate) return;
-    stateApi.notice("正在下载更新…");
+    stateApi.notice("正在打开浏览器下载…");
     installAppUpdate(availableUpdate).catch((error) => {
       stateApi.notice(error instanceof Error ? error.message : "下载或安装更新失败");
     });
@@ -1234,7 +1235,10 @@ export default function App() {
     return result;
   }, [allSessions]);
 
-  const colors = palettes[ui.theme];
+  const colors = useMemo(
+    () => makePalettes(ui.themeColor, ui.themeCustomColor)[ui.theme],
+    [ui.theme, ui.themeColor, ui.themeCustomColor],
+  );
 
   // 任一已连接设备尚未完成首次 projects/sessions 同步时，列表页显示加载中
   const listSyncing = hosts.connectedIds.some((id) => !hosts.slots[id]?.synced);
@@ -1247,7 +1251,7 @@ export default function App() {
         styles.toast,
         {
           backgroundColor: colors.warningBackground,
-          bottom: insets.bottom + 92,
+          top: insets.top + 72,
         },
       ]}
       pointerEvents="box-none"
@@ -1347,7 +1351,10 @@ export default function App() {
   return (
     <ColorContext.Provider value={colors}>
       {nav.chatOpen ? (
-        <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
+        <Animated.View style={styles.safe} entering={SlideInRight.duration(260).springify()}>
+        <SafeAreaView
+          style={[styles.safe, { backgroundColor: colors.background }]}
+        >
           <StatusBar style={ui.theme === "dark" ? "light" : "dark"} />
           <Chat
             connected={Boolean(activeHostRef.current && tunnel.isConnected(activeHostRef.current))}
@@ -1422,6 +1429,7 @@ export default function App() {
             />
           ) : null}
         </SafeAreaView>
+        </Animated.View>
       ) : (
         <View style={[styles.safe, { backgroundColor: colors.background }]}>
           <StatusBar style={ui.theme === "dark" ? "light" : "dark"} />
@@ -1434,6 +1442,7 @@ export default function App() {
               ]}
             >
               {nav.page === "projects" && (
+                <Animated.View key="projects" entering={FadeIn.duration(200)} style={styles.pageFill}>
                 <Projects
                   hosts={hosts.list}
                   connectedIds={hosts.connectedIds}
@@ -1466,8 +1475,10 @@ export default function App() {
                   onRefresh={onRefreshProjects}
                   syncing={listSyncing}
                 />
+                </Animated.View>
               )}
               {nav.page === "sessions" && (
+                <Animated.View key="sessions" entering={FadeIn.duration(200)} style={styles.pageFill}>
                 <Sessions
                   hosts={hosts.list}
                   projects={allProjects}
@@ -1484,8 +1495,10 @@ export default function App() {
                   onRefresh={onRefreshSessions}
                   syncing={listSyncing}
                 />
+                </Animated.View>
               )}
               {nav.page === "me" && (
+                <Animated.View key="me" entering={FadeIn.duration(200)} style={styles.pageFill}>
                 <Me
                   user={auth.user!}
                   hosts={hosts.list}
@@ -1503,6 +1516,9 @@ export default function App() {
                   onPairingChange={stateApi.pairingCode}
                   onRelayChange={stateApi.relayUrl}
                   onThemeToggle={stateApi.toggleTheme}
+                  themeColor={ui.themeColor}
+                  themeCustomColor={ui.themeCustomColor}
+                  onThemeColorChange={stateApi.setThemeColor}
                   onBiometricToggle={toggleBiometric}
                   onLogout={logout}
                   onPair={pairDevice}
@@ -1511,6 +1527,7 @@ export default function App() {
                   refreshing={refreshingProjects}
                   onRefresh={onRefreshProjects}
                 />
+                </Animated.View>
               )}
             </View>
             {!wide && navigation}
@@ -1529,6 +1546,7 @@ const styles = StyleSheet.create({
   mobileShell: { flexDirection: "column", position: "relative" },
   mobileContent: { paddingBottom: 72 },
   content: { flex: 1 },
+  pageFill: { flex: 1 },
   center: { flex: 1, justifyContent: "center", alignItems: "center" },
   sideNav: { width: 150, borderRightWidth: StyleSheet.hairlineWidth, padding: 12, gap: 8 },
   bottomNav: {

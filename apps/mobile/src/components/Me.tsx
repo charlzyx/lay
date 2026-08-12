@@ -1,14 +1,15 @@
 import { LinearGradient } from "expo-linear-gradient";
-import { ChevronRight, Fingerprint, Link, Moon, Pencil, Plus, Sun, Trash2 } from "lucide-react-native";
+import { Check, ChevronRight, Fingerprint, Link, Moon, Palette, Pencil, Plus, Sun, Trash2 } from "lucide-react-native";
 import { useState } from "react";
 import { Alert, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from "react-native";
 import Animated from "react-native-reanimated";
 import type { Host, User } from "../domain/types";
-import { radii, useColors } from "../theme";
+import { accentThemes, radii, shade, useColors } from "../theme";
 import { BottomSheet } from "./BottomSheet";
 import { Empty } from "./Empty";
 import { PageHeader } from "./PageHeader";
 import { Setting } from "./Setting";
+import { ColorPicker } from "./ui/color-picker";
 
 export function Me({
   user,
@@ -28,6 +29,9 @@ export function Me({
   onPair,
   onRelayChange,
   onThemeToggle,
+  themeColor,
+  themeCustomColor,
+  onThemeColorChange,
   onBiometricToggle,
   onLogout,
   onRenameHost,
@@ -52,6 +56,9 @@ export function Me({
   onPair: () => void;
   onRelayChange: (v: string) => void;
   onThemeToggle: () => void;
+  themeColor: string;
+  themeCustomColor: string;
+  onThemeColorChange: (key: string, customHex?: string) => void;
   onBiometricToggle: () => void;
   onLogout: () => void;
   onRenameHost: (host: Host, displayName: string) => void;
@@ -62,6 +69,7 @@ export function Me({
   const [renameTarget, setRenameTarget] = useState<Host | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [bindDrawerOpen, setBindDrawerOpen] = useState(false);
+  const [colorDrawerOpen, setColorDrawerOpen] = useState(false);
   const c = useColors();
   const onlineCount = hosts.filter((h) => h.online).length;
   return (
@@ -82,7 +90,7 @@ export function Me({
       <PageHeader title="我的" subtitle="账号、设备与偏好" value={onlineCount} label="台在线" />
       <View style={styles.page}>
         <LinearGradient
-          colors={["#271c90", "#7146e8", "#a06bf2"]}
+          colors={[shade(c.accent, -0.45), c.accent, shade(c.accent, 0.28)]}
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 1 }}
           style={styles.hero}
@@ -183,6 +191,43 @@ export function Me({
             onChange={onThemeToggle}
             icon={dark ? <Moon color={c.accent} size={19} /> : <Sun color={c.accent} size={19} />}
           />
+          <View style={styles.colorRow}>
+            <View style={styles.flex}>
+              <Text style={[styles.colorTitle, { color: c.text }]}>主题色</Text>
+              <Text style={[styles.colorDesc, { color: c.muted }]}>应用全局的主色调</Text>
+            </View>
+            <View style={styles.swatches}>
+              {accentThemes.map((theme) => {
+                const active = themeColor === theme.key;
+                return (
+                  <Pressable
+                    key={theme.key}
+                    onPress={() => onThemeColorChange(theme.key)}
+                    hitSlop={6}
+                    accessibilityLabel={`主题色 ${theme.name}`}
+                    accessibilityState={{ selected: active }}
+                    style={[
+                      styles.swatch,
+                      { backgroundColor: theme.light.accent },
+                      active && styles.swatchActive,
+                    ]}
+                  >
+                    {active && <Check color="#fff" size={13} strokeWidth={3} />}
+                  </Pressable>
+                );
+              })}
+              <Pressable
+                onPress={() => setColorDrawerOpen(true)}
+                hitSlop={6}
+                accessibilityLabel="自定义主题色"
+                accessibilityState={{ selected: themeColor === "custom" }}
+                style={[styles.swatch, styles.customSwatch, themeColor === "custom" && styles.swatchActive]}
+              >
+                <Palette color={themeColor === "custom" ? themeCustomColor : "#9ca3af"} size={13} strokeWidth={2.2} />
+              </Pressable>
+            </View>
+            <View style={[styles.colorDivider, { backgroundColor: c.border }]} />
+          </View>
           <Setting
             title="指纹登录"
             description="启动 Lay 时使用系统指纹或设备凭据登录。"
@@ -288,6 +333,26 @@ export function Me({
           </Pressable>
         </View>
       </BottomSheet>
+
+      <BottomSheet
+        visible={colorDrawerOpen}
+        title="自定义主题色"
+        onClose={() => setColorDrawerOpen(false)}
+      >
+        <View style={styles.sheetContent}>
+          <Text style={[styles.colorHint, { color: c.muted }]}>
+            点击色块打开调色板，选择后点「完成」应用。
+          </Text>
+          <ColorPicker
+            value={themeCustomColor}
+            onColorSelect={(hex) => {
+              onThemeColorChange("custom", hex);
+              setColorDrawerOpen(false);
+            }}
+            swatchSize={56}
+          />
+        </View>
+      </BottomSheet>
     </Animated.ScrollView>
   );
 }
@@ -372,6 +437,41 @@ const styles = StyleSheet.create({
   bindInput: { flex: 1, minWidth: 0 },
   btnText: { color: "#fff", fontWeight: "700" },
   prefsCard: { borderRadius: 14, overflow: "hidden" },
+  colorRow: {
+    minHeight: 66,
+    paddingHorizontal: 15,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  flex: { flex: 1 },
+  colorTitle: { fontSize: 16, fontWeight: "700" },
+  colorDesc: { fontSize: 13, lineHeight: 19 },
+  swatches: { flexDirection: "row", alignItems: "center", gap: 9 },
+  swatch: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 2,
+    borderColor: "transparent",
+  },
+  swatchActive: { borderColor: "rgba(127,127,127,0.4)" },
+  customSwatch: {
+    backgroundColor: "rgba(127,127,127,0.12)",
+    borderStyle: "dashed",
+    borderColor: "rgba(127,127,127,0.45)",
+  },
+  colorHint: { fontSize: 12, lineHeight: 18, marginBottom: 14 },
+  colorDivider: {
+    position: "absolute",
+    left: 15,
+    right: 0,
+    bottom: 0,
+    height: StyleSheet.hairlineWidth,
+  },
   appFooter: {
     flexDirection: "row",
     alignItems: "center",

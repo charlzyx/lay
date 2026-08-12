@@ -1,8 +1,6 @@
 import * as Application from "expo-application";
-import * as Clipboard from "expo-clipboard";
-import * as FileSystem from "expo-file-system/legacy";
 import * as IntentLauncher from "expo-intent-launcher";
-import { Platform } from "react-native";
+import { Linking, Platform } from "react-native";
 
 export type AppUpdate = {
   version: string;
@@ -81,21 +79,13 @@ function parseGitHubRelease(value: unknown): GitHubRelease | null {
 export async function installAppUpdate(update: AppUpdate): Promise<void> {
   if (Platform.OS !== "android") throw new Error("仅 Android 支持 APK 更新");
   try {
-    if (!FileSystem.cacheDirectory) throw new Error("无法创建更新下载目录");
-    const target = `${FileSystem.cacheDirectory}lay-${update.version}.apk`;
-    const result = await FileSystem.downloadAsync(update.url, target);
-    if (result.status < 200 || result.status >= 300) {
-      throw new Error(`下载更新失败：${result.status}`);
-    }
-    const contentUri = await FileSystem.getContentUriAsync(result.uri);
+    // 不走 canOpenURL：Android 11+ 包可见性在部分 ROM 上对 https 误判 false，
+    // 直接 openURL，失败再走系统 VIEW 意图兜底。
+    await Linking.openURL(update.url);
+  } catch {
     await IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
-      data: contentUri,
+      data: update.url,
       flags: 1,
-      type: "application/vnd.android.package-archive",
     });
-  } catch (error) {
-    await Clipboard.setStringAsync(update.url);
-    const detail = error instanceof Error && error.message ? `：${error.message}` : "";
-    throw new Error(`未能直接安装，下载链接已复制到剪贴板${detail}`);
   }
 }

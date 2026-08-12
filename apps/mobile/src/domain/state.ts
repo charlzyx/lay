@@ -81,6 +81,8 @@ export type AppState = {
   };
   ui: {
     theme: "light" | "dark";
+    themeColor: string;
+    themeCustomColor: string;
   };
 };
 

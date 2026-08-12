@@ -12,6 +12,7 @@ import type {
   User,
 } from "../domain/types";
 import { createMessageId } from "../domain/id";
+import { storage } from "../storage";
 
 export type { AppState, HostSlot, StateUpdate } from "../domain/state";
 
@@ -67,7 +68,11 @@ export function createInitialState(relayUrl: string): AppState {
       availableAgents: [],
       clientRequests: {},
     },
-    ui: { theme: "light" },
+    ui: {
+      theme: "light",
+      themeColor: storage.getString("ui.themeColor") || "purple",
+      themeCustomColor: storage.getString("ui.themeCustomColor") || "#5630dc",
+    },
   };
 }
 
@@ -381,6 +386,15 @@ export function useAppState(relayUrl: string) {
           ...current,
           ui: { ...current.ui, theme: current.ui.theme === "light" ? "dark" : "light" },
         })),
+      setThemeColor: (key: string, customHex?: string) =>
+        update((current) => {
+          storage.set("ui.themeColor", key);
+          if (customHex) {
+            storage.set("ui.themeCustomColor", customHex);
+            return { ...current, ui: { ...current.ui, themeColor: key, themeCustomColor: customHex } };
+          }
+          return { ...current, ui: { ...current.ui, themeColor: key } };
+        }),
     }),
     [update],
   );

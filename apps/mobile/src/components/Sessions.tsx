@@ -150,7 +150,7 @@ export function Sessions({
 
           {shown.length === 0 ? (
             syncing ? (
-              <LoadingDots label="正在同步会话…" />
+              <LoadingDots label="正在同步会话…" style={styles.syncLoading} />
             ) : (
               <Empty text="暂无符合条件的会话。" />
             )
@@ -288,7 +288,8 @@ export function Sessions({
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  scroll: { paddingBottom: 92 },
+  scroll: { paddingBottom: 92, flexGrow: 1 },
+  syncLoading: { paddingTop: 96 },
   page: { paddingHorizontal: 20, paddingTop: 14, gap: 14 },
   filterSummary: {
     flexDirection: "row",
