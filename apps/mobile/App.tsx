@@ -13,7 +13,12 @@ import {
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { loadChatCache, saveChatCache } from "./src/chat-cache";
+import {
+  loadChatCache,
+  loadConfigCache,
+  saveChatCache,
+  saveConfigCache,
+} from "./src/chat-cache";
 import {
   appBuild,
   appVersion,
@@ -21,6 +26,7 @@ import {
   installAppUpdate,
   type AppUpdate,
 } from "./src/app-update";
+import { AcpRequestPanel } from "./src/components/AcpRequestPanel";
 import { Chat } from "./src/components/Chat";
 import { Login } from "./src/components/Login";
 import { Me } from "./src/components/Me";
@@ -32,10 +38,12 @@ import { createMessageId } from "./src/domain/id";
 import {
   acpCancel,
   acpHistoryMerge,
+  acpResponse,
   acpInitialize,
   acpPrompt,
   acpSessionLoad,
   acpSetConfigOption,
+  parseAcpClientRequest,
   parseAcpSessionUpdate,
   parseConfigOptions,
   type AcpContentBlock,
@@ -71,6 +79,16 @@ const MAX_IMAGE_DATA = 256 * 1024;
 const PROMPT_DELIVERY_TIMEOUT_MS = 60_000;
 const DEVICE_QA_TOKEN = process.env.EXPO_PUBLIC_LAY_DEVICE_QA_TOKEN || "";
 
+// 会话第一条消息时注入一次，告知 agent 移动端渲染约定。
+// 不放 connector 透传层，保持透传纯净；ACP 无标准 system prompt，
+// 因此作为首条消息前缀带上，仅一次。
+const RENDER_CONVENTIONS = `[Lay 客户端渲染约定]
+你的回复会展示在 Lay 移动端：
+1. 画流程图、时序图、状态图时，用 mermaid 代码块输出（语言标记为 mermaid），客户端自动渲染为图形。
+2. 小段 HTML 用 html preview 代码块内嵌输出（如 html preview h=224，h 为预览高度、可省略），客户端自动渲染预览；避免直接粘贴大段 HTML 源码。
+3. 完整 HTML 页面先保存为本地文件（如 /tmp/demo.html），再用 html preview 代码块加 @ 路径输出（如 html preview @/tmp/demo.html），客户端自动读取并渲染该文件。
+4. Markdown 表格、代码块、列表、链接等标准语法均支持渲染。`;
+
 const pages: Array<{ page: Page; label: string; icon: typeof LayoutGrid }> = [
   { page: "projects", label: "工作台", icon: LayoutGrid },
   { page: "sessions", label: "会话", icon: MessageSquare },
@@ -92,12 +110,14 @@ export default function App() {
     hostId: string;
     model: string;
     thinkingLevel: ThinkingLevel;
+    agentId: string;
   } | null>(null);
   const pendingPromptRef = useRef<{
     hostId: string;
     id: string;
     message: string;
     images: PromptImage[];
+    optimistic: boolean;
     streamingBehavior?: "steer" | "followUp";
   } | null>(null);
   const pendingFileReadsRef = useRef(
@@ -113,13 +133,42 @@ export default function App() {
   const hostsRef = useRef(hosts.list);
   const draftRef = useRef({ input: chat.input, imageCount: chat.images.length });
   const [sessionAttached, setSessionAttached] = useState(false);
+  // 创建会话后首次弹起设置面板（选模型/配置），消费一次后由 Chat 内部去重。
+  const [autoOpenSettings, setAutoOpenSettings] = useState(false);
   const [refreshingSessions, setRefreshingSessions] = useState(false);
   const [refreshingProjects, setRefreshingProjects] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<AppUpdate | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const acpHistoryRef = useRef<ChatMessage[]>([]);
+  const chatMessagesRef = useRef<ChatMessage[]>([]);
   const acpLoadingRef = useRef(false);
   const acpSessionIdRef = useRef("");
+  // 当前正在生成的 prompt 请求 id（followUp 队列时区分不同回复的归属）。
+  const currentPromptIdRef = useRef("");
+  // 会话级消息序号：历史恢复与流式共用，保证同一次会话内 id 连续稳定。
+  const acpMsgSeqRef = useRef(0);
+  // 通用请求层：未完成请求计数，>0 时顶部显示同步细条。
+  const pendingRequestsRef = useRef(0);
+  const markRequestStart = useCallback(() => {
+    pendingRequestsRef.current += 1;
+    stateApi.syncing(true);
+  }, [stateApi]);
+  const markRequestEnd = useCallback(() => {
+    pendingRequestsRef.current = Math.max(0, pendingRequestsRef.current - 1);
+    if (pendingRequestsRef.current === 0) stateApi.syncing(false);
+  }, [stateApi]);
+  // 标记本轮会话（Lay 触发）是否已注入渲染约定：
+  // 进入会话后用户第一次实际发送时注入一次，历史消息不触发。
+  const conventionsInjectedRef = useRef(false);
+  const acpPendingRef = useRef(new Map<string, { kind: "load" | "prompt" | "config"; hostId: string; sessionId: string }>());
+  const clearAcpContext = useCallback(() => {
+    acpPendingRef.current.clear();
+    acpLoadingRef.current = false;
+    acpSessionIdRef.current = "";
+    acpMsgSeqRef.current = 0;
+    conventionsInjectedRef.current = false;
+    stateApi.loadingHistory(false);
+    stateApi.clearClientRequests();
+  }, [stateApi]);
   authRef.current = auth;
   relayRef.current = relay;
   hostsRef.current = hosts.list;
@@ -127,8 +176,9 @@ export default function App() {
 
   const clearPendingPrompt = useCallback((restoreText = false) => {
     const pending = pendingPromptRef.current;
-    if (pending && restoreText && pending.message && !pending.images.length) {
-      stateApi.chatInput(pending.message);
+    if (pending && restoreText) {
+      if (pending.optimistic) stateApi.removeMessage(pending.id);
+      if (pending.message && !pending.images.length) stateApi.chatInput(pending.message);
     }
     pendingPromptRef.current = null;
     clearTimeout(pendingPromptTimerRef.current);
@@ -163,21 +213,15 @@ export default function App() {
   const applyAcpUpdate = useCallback(
     (hostId: string, parsed: { sessionId: string; update: AcpUpdate }) => {
       const { update } = parsed;
-      if (acpLoadingRef.current) {
-        acpHistoryRef.current = acpHistoryMerge(acpHistoryRef.current, update);
-        stateApi.chatMessages([...acpHistoryRef.current]);
-        return;
-      }
-      if (update.sessionUpdate === "agent_message_chunk") stateApi.appendDelta(update.text, false);
-      else if (update.sessionUpdate === "agent_thought_chunk") stateApi.appendDelta(update.text, true);
-      else if (update.sessionUpdate === "tool_call")
-        stateApi.appendToolCall({
-          toolCallId: update.toolCallId,
-          toolName: update.title || "tool",
-          input: {},
-        });
-      else if (update.sessionUpdate === "config_option_update")
-        stateApi.configUpdate(update.configId, update.value);
+      if (__DEV__) console.log(`[lay] acpUpdate`, hostId, parsed.sessionId, JSON.stringify(update).slice(0, 200));
+      if (hostId !== activeHostRef.current || parsed.sessionId !== acpSessionIdRef.current) return;
+      // 历史恢复与流式共用同一合并逻辑与同一消息序号：
+      // 消息 id 在会话内连续稳定（h-1, h-2, ...），不再有历史/流式两套 id。
+      const nextId = () => `h-${++acpMsgSeqRef.current}`;
+      const next = acpHistoryMerge(chatMessagesRef.current, update, nextId, currentPromptIdRef.current || undefined);
+      chatMessagesRef.current = next;
+      stateApi.chatMessages(next);
+      if (update.sessionUpdate === "config_option_update") stateApi.configUpdate(update.configId, update.value);
     },
     [stateApi],
   );
@@ -187,38 +231,118 @@ export default function App() {
     (hostId: string, sessionId: string) => {
       acpSessionIdRef.current = sessionId;
       acpLoadingRef.current = true;
-      acpHistoryRef.current = [];
+      acpMsgSeqRef.current = 0;
+      conventionsInjectedRef.current = false;
+      chatMessagesRef.current = [];
+      // 历史以 ACP 为准：清掉本地缓存消息，避免 id 体系冲突（same key）。
+      stateApi.clearChat();
+      // 乐观优先：先恢复上次的模型/配置选项缓存，网络慢时设置面板不全空。
+      const cachedConfig = loadConfigCache(sessionId);
+      if (cachedConfig.length) {
+        stateApi.configOptions({
+          modelRef: cachedConfig.find((i) => i.id === "model")?.currentValue || "",
+          items: cachedConfig,
+        });
+      }
       stateApi.loadingHistory(true);
+      markRequestStart();
       const t = tunnelRef.current;
-      t?.sendRaw(hostId, acpInitialize(createMessageId()));
-      t?.sendRaw(hostId, acpSessionLoad(createMessageId(), sessionId));
+      const initializeId = createMessageId();
+      const loadId = createMessageId();
+      t?.sendRaw(hostId, acpInitialize(initializeId));
+      acpPendingRef.current.set(loadId, { kind: "load", hostId, sessionId });
+      if (!t?.sendRaw(hostId, acpSessionLoad(loadId, sessionId))) {
+        acpPendingRef.current.delete(loadId);
+        acpLoadingRef.current = false;
+        chatMessagesRef.current = [];
+        stateApi.loadingHistory(false);
+        stateApi.fail("会话历史请求发送失败");
+        markRequestEnd();
+      }
     },
-    [stateApi],
+    [stateApi, markRequestStart, markRequestEnd],
   );
 
   const handleMessage = useCallback((hostId: string, msg: InboundMessage) => {
     const raw = msg as unknown as Record<string, unknown>;
+    const clientRequest = parseAcpClientRequest(JSON.stringify(msg), hostId);
+    if (clientRequest && hostId === activeHostRef.current && clientRequest.sessionId === acpSessionIdRef.current) {
+      stateApi.enqueueClientRequest(clientRequest);
+      return;
+    }
     // ACP session/update 通知
     if (raw.method === "session/update") {
       const parsed = parseAcpSessionUpdate(JSON.stringify(msg));
       if (parsed) applyAcpUpdate(hostId, parsed);
       return;
     }
-    // ACP 响应（result）
-    if (raw.method === undefined && typeof raw.result === "object" && raw.result !== null) {
-      const result = raw.result as Record<string, unknown>;
-      if (typeof result.stopReason === "string") {
-        stateApi.streaming(false);
+    // ACP JSON-RPC 响应按请求 id 关联，避免 initialize/load/prompt 相互误判。
+    if (raw.method === undefined && (raw.result !== undefined || raw.error !== undefined)) {
+      const responseId = raw.id;
+      const pending = typeof responseId === "string" ? acpPendingRef.current.get(responseId) : undefined;
+      const current =
+        pending?.hostId === hostId &&
+        pending.hostId === activeHostRef.current &&
+        pending.sessionId === acpSessionIdRef.current &&
+        activeSessionRef.current?.id === pending.sessionId;
+      if (!current) return;
+      acpPendingRef.current.delete(responseId as string);
+      if (raw.error) {
+        const message = String((raw.error as Record<string, unknown>).message ?? "ACP 请求失败");
+        if (pending.kind === "prompt") {
+          stateApi.queuedFollowUpRemove(responseId as string);
+          stateApi.steeringMessagesRemove(responseId as string);
+          const remaining = [...acpPendingRef.current.values()].some(
+            (p) => p.kind === "prompt" && p.sessionId === acpSessionIdRef.current,
+          );
+          if (!remaining) stateApi.streaming(false);
+          clearPendingPrompt(true);
+        } else {
+          acpLoadingRef.current = false;
+          stateApi.loadingHistory(false);
+          markRequestEnd();
+        }
+        stateApi.fail(message);
         return;
       }
-      if (result.sessionId !== undefined) {
-        // session/load 完成：应用已回放的历史与配置选项
-        acpLoadingRef.current = false;
-        stateApi.chatMessages([...acpHistoryRef.current]);
-        acpHistoryRef.current = [];
-        stateApi.loadingHistory(false);
+      const result = raw.result as Record<string, unknown> | undefined;
+      if (!result) return;
+      if (pending?.kind === "config") {
+        // set_config_option 响应：用返回的 configOptions 更新 UI 当前值。
         const config = parseConfigOptions(result);
-        if (config) stateApi.configOptions(config);
+        if (config) {
+          stateApi.configOptions(config);
+          saveConfigCache(pending.sessionId, config.items);
+        }
+        return;
+      }
+      if (typeof result.stopReason === "string" && pending?.kind === "prompt") {
+        // followUp 队列：本条回复完成，若还有排队中的 prompt，
+        // 把“当前生成”切换到下一条，保证回复消息归属正确、不互相合并。
+        stateApi.queuedFollowUpRemove(responseId as string);
+        stateApi.steeringMessagesRemove(responseId as string);
+        const next = [...acpPendingRef.current.entries()].find(
+          ([, p]) => p.kind === "prompt" && p.sessionId === acpSessionIdRef.current,
+        );
+        if (next) {
+          currentPromptIdRef.current = next[0];
+        } else {
+          currentPromptIdRef.current = "";
+          clearPendingPrompt();
+          stateApi.streaming(false);
+        }
+        return;
+      }
+      if (pending?.kind === "load") {
+        // 历史已在 applyAcpUpdate 中实时合并，这里只结束 loading 并解析配置。
+        acpLoadingRef.current = false;
+        stateApi.loadingHistory(false);
+        markRequestEnd();
+        const config = parseConfigOptions(result);
+        if (config) {
+          stateApi.configOptions(config);
+          saveConfigCache(pending.sessionId, config.items);
+        }
         return;
       }
     }
@@ -268,11 +392,19 @@ export default function App() {
       const errorId = (msg as { id?: unknown }).id;
       if (pending && typeof errorId === "string" && errorId === pending.id) {
         clearPendingPrompt(true);
+        stateApi.streaming(false);
         stateApi.notice("上一条消息发送失败，请重试");
       }
     }
     if (msg.type === "bridge.process_exit") {
-      clearPendingPrompt();
+      const active = activeSessionRef.current;
+      if (active && activeHostRef.current === hostId) {
+        clearAcpContext();
+        clearPendingPrompt();
+        stateApi.streaming(false);
+        setSessionAttached(false);
+        stateApi.notice("会话已停止，正在刷新项目…");
+      }
     }
     if (msg.type === "tunnel.ready") {
       clearTimeout(disconnectNoticeTimerRef.current);
@@ -287,11 +419,19 @@ export default function App() {
       msg.type === "session.resumed" ||
       msg.type === "session.attached"
     ) {
-      const switchingSession = activeSessionRef.current?.id !== msg.session.id;
+      const switchingSession =
+        activeSessionRef.current?.id !== msg.session.id || activeHostRef.current !== hostId;
       activeSessionRef.current = msg.session;
       activeHostRef.current = hostId;
       directoryRef.current = msg.session.directory;
+      if (msg.type === "session.created") {
+        // 新创建的会话：进入后自动弹起设置面板选模型/配置。
+        setAutoOpenSettings(true);
+        markRequestEnd();
+      }
       if (switchingSession) {
+        clearPendingPrompt();
+        clearAcpContext();
         stateApi.clearChat();
         const cached = loadChatCache(msg.session.id);
         if (activeSessionRef.current?.id === msg.session.id) stateApi.chatMessagesIfEmpty(cached);
@@ -302,7 +442,7 @@ export default function App() {
       startAcpLoad(hostId, msg.session.id);
       const pendingPrompt = pendingPromptRef.current;
       if (pendingPrompt?.hostId === hostId && activeSessionRef.current) {
-        stateApi.streaming(true);
+        stateApi.streaming(true, `${pendingPrompt.id}:reply`);
         const blocks: AcpContentBlock[] = [
           { type: "text", text: pendingPrompt.message },
           ...pendingPrompt.images.map(({ data, mimeType }): AcpContentBlock => ({
@@ -311,23 +451,19 @@ export default function App() {
             mimeType: mimeType || "image/jpeg",
           })),
         ];
+        acpPendingRef.current.set(pendingPrompt.id, { kind: "prompt", hostId, sessionId: activeSessionRef.current.id });
         if (
           !tunnelRef.current?.sendRaw(
             hostId,
             acpPrompt(pendingPrompt.id, activeSessionRef.current.id, blocks),
           )
         ) {
+          acpPendingRef.current.delete(pendingPrompt.id);
           clearPendingPrompt(true);
           stateApi.streaming(false);
           stateApi.notice("上一条消息发送失败，请重试");
         }
       }
-    }
-    if (msg.type === "prompt.accepted") {
-      if (pendingPromptRef.current?.id === msg.id && pendingPromptRef.current.hostId === hostId) {
-        clearPendingPrompt();
-      }
-      stateApi.notice("");
     }
     if (msg.type === "bridge.process_exit") {
       const active = activeSessionRef.current;
@@ -377,8 +513,9 @@ export default function App() {
           type: "session.create",
           id: createMessageId(),
           projectId: pendingCreate.projectId,
-          model: pendingCreate.model,
-          thinkingLevel: pendingCreate.thinkingLevel,
+          model: pendingCreate.agentId === "pi" ? pendingCreate.model : "",
+          thinkingLevel: pendingCreate.agentId === "pi" ? pendingCreate.thinkingLevel : "",
+          agentId: pendingCreate.agentId,
         })
       ) {
         activeHostRef.current = hostId;
@@ -611,15 +748,41 @@ export default function App() {
         stateApi.notice("消息未发送：当前会话没有关联设备");
         return;
       }
-      if (pendingPromptRef.current) {
-        stateApi.notice("上一条消息仍在等待送达 Pi");
-        return;
+      // followUp（默认输入行为）：ACP 会话生成中发新消息由 agent 决定排队/拒绝；
+      // 我们不再因上一条未完成而拒绝，交由 agent 处理并正确清理队列状态。
+      // steer（插队）：先取消当前 turn（session/cancel），再发新消息。
+      if (pendingPromptRef.current && streamingBehavior === "steer") {
+        // 取消当前生成与排队中的消息，清空 pending，然后以新消息重发。
+        clearPendingPrompt(true);
+        if (tunnel.isConnected(hostId) && activeSessionRef.current) {
+          tunnel.sendRaw(hostId, acpCancel(activeSessionRef.current.id));
+        }
       }
 
       const message = body || "请查看附件图片。";
-      const id = existingId || createMessageId();
+      // 历史里若已有注入痕迹，则 agent 已知约定，本轮不再重复注入；
+      // 只有 Lay 触发且历史从未注入过才注入一次（作为独立 system 气泡）。
+      const alreadyInjected = chatMessagesRef.current.some(
+        (m) => m.role === "user" && m.text.startsWith("[Lay 客户端渲染约定]"),
+      );
+      const injectedConventions =
+        !existingId && !alreadyInjected && !conventionsInjectedRef.current;
+      if (injectedConventions) {
+        conventionsInjectedRef.current = true;
+      }
+      // 发给 agent 的 prompt 文本：注入时带上约定前缀（agent 需要感知渲染约定）。
+      const promptText = injectedConventions ? `${RENDER_CONVENTIONS}\n\n${message}` : message;
+      // 用户消息也用会话级序号（与历史/回复一致），不再用随机 id。
+      const id = existingId || `h-${++acpMsgSeqRef.current}`;
       const images = chat.images;
-      pendingPromptRef.current = { hostId, id, message, images, streamingBehavior };
+      pendingPromptRef.current = {
+        hostId,
+        id,
+        message,
+        images,
+        optimistic: !existingId,
+        streamingBehavior,
+      };
       clearTimeout(pendingPromptTimerRef.current);
       pendingPromptTimerRef.current = setTimeout(() => {
         const pending = pendingPromptRef.current;
@@ -629,30 +792,56 @@ export default function App() {
         }
       }, PROMPT_DELIVERY_TIMEOUT_MS);
       if (!existingId) {
-        stateApi.addMessage({
+        if (injectedConventions) {
+          // 渲染约定作为独立完整宽度 system 气泡展示，用户消息保持干净。
+          const systemMsg: ChatMessage = {
+            id: `${id}:conventions`,
+            role: "system",
+            text: RENDER_CONVENTIONS,
+          };
+          chatMessagesRef.current = [...chatMessagesRef.current, systemMsg];
+          stateApi.addMessage(systemMsg);
+        }
+        const optimistic: ChatMessage = {
           id,
           role: "user",
           text: message,
           images: images.map((image) => image.uri),
-        });
+          injectedConventions,
+        };
+        chatMessagesRef.current = [...chatMessagesRef.current, optimistic];
+        stateApi.addMessage(optimistic);
       }
       stateApi.chatInput(explicitText ? chat.input : "");
       stateApi.chatImages(explicitText ? chat.images : []);
       if (tunnel.isConnected(hostId) && sessionAttached && activeSessionRef.current) {
-        stateApi.streaming(true);
+        // 回复消息 id 由 prompt 请求 id 稳定派生（依赖本轮请求 id，而非每次随机）。
+        stateApi.streaming(true, `${id}:reply`);
         const blocks: AcpContentBlock[] = [
-          { type: "text", text: message },
+          { type: "text", text: promptText },
           ...images.map(({ data, mimeType }): AcpContentBlock => ({
             type: "image",
             data,
             mimeType: mimeType || "image/jpeg",
           })),
         ];
+        acpPendingRef.current.set(id, { kind: "prompt", hostId, sessionId: activeSessionRef.current.id });
+        currentPromptIdRef.current = id;
         if (tunnel.sendRaw(hostId, acpPrompt(id, activeSessionRef.current.id, blocks))) {
+          if (streamingBehavior === "followUp" && !existingId) {
+            // 排队中的用户消息：置灰 + 时钟标记，点击可调整为插队。
+            stateApi.queuedFollowUpAdd(id);
+          }
           stateApi.notice("消息正在送达…");
           return;
         }
+        acpPendingRef.current.delete(id);
+        stateApi.queuedFollowUpRemove(id);
+        stateApi.steeringMessagesRemove(id);
+        clearPendingPrompt(true);
         stateApi.streaming(false);
+        stateApi.notice("上一条消息发送失败，请重试");
+        return;
       }
 
       const host = hostsRef.current.find((item) => item.id === hostId);
@@ -800,11 +989,14 @@ export default function App() {
         stateApi.fail("无法打开会话");
         return;
       }
-      const switchingSession = activeSessionRef.current?.id !== s.id;
+      const switchingSession =
+        activeSessionRef.current?.id !== s.id || activeHostRef.current !== hostId;
       activeHostRef.current = hostId;
       directoryRef.current = s.directory;
       activeSessionRef.current = s;
       if (switchingSession) {
+        clearPendingPrompt();
+        clearAcpContext();
         stateApi.clearChat();
         const cached = loadChatCache(s.id);
         if (activeSessionRef.current?.id === s.id) stateApi.chatMessagesIfEmpty(cached);
@@ -834,29 +1026,42 @@ export default function App() {
   );
 
   const sendCreateSession = useCallback(
-    (projectId: string, hostId: string, model: string, thinkingLevel: ThinkingLevel) => {
+    (projectId: string, hostId: string, model: string, thinkingLevel: ThinkingLevel, agentId: string) => {
+      // 非 pi agent 的模型/思考强度列表创建前未知（ACP 无此 API），
+      // 创建时用其默认值；创建后从 session/new 的 configOptions 读取再切换。
+      const isPi = agentId === "pi";
       const message = {
         type: "session.create" as const,
         id: createMessageId(),
         projectId,
-        model,
-        thinkingLevel,
+        model: isPi ? model : "",
+        thinkingLevel: (isPi ? thinkingLevel : "") as ThinkingLevel | "",
+        agentId,
       };
+      // 进入创建中状态：清空当前会话，避免显示上一个会话内容。
+      activeSessionRef.current = null;
+      activeHostRef.current = hostId;
+      clearAcpContext();
+      stateApi.clearChat();
+      stateApi.openChat();
+      stateApi.loadingHistory(true);
+      markRequestStart();
       if (tunnel.send(hostId, message)) {
-        activeHostRef.current = hostId;
         return true;
       }
+      markRequestEnd();
       const host = hosts.list.find((item) => item.id === hostId);
       if (!host?.online) {
         stateApi.fail("设备当前离线，无法新建会话");
         return false;
       }
-      pendingCreateRef.current = { projectId, hostId, model, thinkingLevel };
+      // 先进入会话页（显示创建中），后台连接并创建。
+      pendingCreateRef.current = { projectId, hostId, model, thinkingLevel, agentId };
       tunnel.connect(hostId, auth.token, relay.url, relayBases(relay.url).ws);
-      stateApi.notice("正在重连设备并新建会话");
+      stateApi.notice("正在连接设备并创建会话");
       return true;
     },
-    [auth.token, hosts.list, relay.url, tunnel],
+    [auth.token, hosts.list, relay.url, tunnel, markRequestStart, markRequestEnd],
   );
 
   const createSession = useCallback(
@@ -867,14 +1072,15 @@ export default function App() {
           slot?.defaultModel ||
           (slot?.models[0] ? `${slot.models[0].provider}/${slot.models[0].id}` : "");
         stateApi.creationModel(selected);
+        stateApi.creationAgent("pi");
         stateApi.creatingProject(projectId);
         return;
       }
-      if (sendCreateSession(projectId, hostId, session.creationModel, session.creationThinkingLevel)) {
+      if (sendCreateSession(projectId, hostId, session.creationModel, session.creationThinkingLevel, session.creationAgentId)) {
         stateApi.creatingProject("");
       }
     },
-    [hosts.slots, sendCreateSession, session.creationModel, session.creationThinkingLevel, session.creatingProjectId],
+    [hosts.slots, sendCreateSession, session.creationModel, session.creationThinkingLevel, session.creationAgentId, session.creatingProjectId],
   );
 
   const archiveSession = useCallback(
@@ -941,39 +1147,24 @@ export default function App() {
     [tunnel],
   );
 
-  const selectChatModel = useCallback(
-    (model: string) => {
+  // 通用会话配置项（model / thinkingLevel / thought_level / effort / mode / agent ...），
+  // 按 configOptions 实际返回的 id 发送，覆盖 Pi / Claude / Codex。
+  const selectChatConfig = useCallback(
+    (configId: string, value: string) => {
       const hostId = activeHostRef.current;
       const sessionId = activeSessionRef.current?.id;
+      if (__DEV__) console.log(`[lay] selectConfig`, configId, value, "host=", hostId, "sid=", sessionId);
       if (!hostId || !sessionId) return;
-      if (!tunnelRef.current?.sendRaw(hostId, acpSetConfigOption(createMessageId(), sessionId, "model", model))) {
-        stateApi.fail("模型切换失败：设备连接已断开");
+      const id = createMessageId();
+      // 登记 pending，响应到达时据此更新 UI 的 currentValue。
+      acpPendingRef.current.set(id, { kind: "config", hostId, sessionId });
+      if (!tunnelRef.current?.sendRaw(hostId, acpSetConfigOption(id, sessionId, configId, value))) {
+        acpPendingRef.current.delete(id);
+        stateApi.fail("设置更新失败：设备连接已断开");
       }
     },
-    [tunnelRef],
+    [stateApi],
   );
-
-  const selectThinkingLevel = useCallback(
-    (level: ThinkingLevel) => {
-      const hostId = activeHostRef.current;
-      const sessionId = activeSessionRef.current?.id;
-      if (!hostId || !sessionId) return;
-      if (!tunnelRef.current?.sendRaw(hostId, acpSetConfigOption(createMessageId(), sessionId, "thinkingLevel", level))) {
-        stateApi.fail("思考强度更新失败：设备连接已断开");
-      }
-    },
-    [tunnelRef],
-  );
-
-  const compactContext = useCallback(() => {
-    if (chat.streaming || chat.compacting) return;
-    if (!tunnel.send(activeHostRef.current, { type: "compact", id: createMessageId() })) {
-      stateApi.fail("上下文压缩失败：设备连接已断开");
-      return;
-    }
-    stateApi.chatCompacting(true);
-    stateApi.notice("正在压缩上下文");
-  }, [chat.compacting, chat.streaming, tunnel]);
 
   const addProject = useCallback(
     (hostId: string) => {
@@ -1017,6 +1208,24 @@ export default function App() {
     return result;
   }, [hosts.slots]);
 
+  const availableAgents = useMemo(() => {
+    const seen = new Set<string>();
+    return chat.availableAgents.reduce<typeof chat.availableAgents>((result, agent) => {
+      const id =
+        agent.id === "pi-acp"
+          ? "pi"
+          : agent.id === "codex-acp"
+            ? "codex"
+            : agent.id === "claude-acp"
+              ? "claude"
+              : agent.id;
+      if (seen.has(id)) return result;
+      seen.add(id);
+      result.push({ ...agent, id, name: id === "pi" ? "Pi" : id === "codex" ? "Codex" : id === "claude" ? "Claude" : agent.name });
+      return result;
+    }, []);
+  }, [chat.availableAgents]);
+
   const sessionCountByHost = useMemo(() => {
     const result: Record<string, number> = {};
     for (const session of allSessions) {
@@ -1034,7 +1243,13 @@ export default function App() {
 
   const noticeToast = conn.notice ? (
     <View
-      style={[styles.toast, { backgroundColor: colors.warningBackground, top: insets.top + 12 }]}
+      style={[
+        styles.toast,
+        {
+          backgroundColor: colors.warningBackground,
+          bottom: insets.bottom + 92,
+        },
+      ]}
       pointerEvents="box-none"
     >
       <Text style={[styles.toastText, { color: colors.error }]} numberOfLines={2}>
@@ -1043,6 +1258,12 @@ export default function App() {
       <Pressable onPress={() => stateApi.notice("")} hitSlop={8} accessibilityLabel="关闭提示">
         <X color={colors.error} size={16} />
       </Pressable>
+    </View>
+  ) : null;
+
+  const syncBar = conn.syncing && !chat.loadingHistory ? (
+    <View style={[styles.syncBar, { backgroundColor: colors.accent }]} pointerEvents="none">
+      <Text style={styles.syncBarText}>正在同步…</Text>
     </View>
   ) : null;
 
@@ -1134,6 +1355,7 @@ export default function App() {
             streaming={chat.streaming}
             streamKey={chat.streamKey}
             directory={directoryRef.current}
+            sessionId={activeSessionRef.current?.id || ""}
             messages={chat.messages}
             input={chat.input}
             images={chat.images}
@@ -1153,21 +1375,52 @@ export default function App() {
                 acpCancel(activeSessionRef.current.id),
               )
             }
-            onInsertMessage={(message) => sendMessage("steer", message.text, message.id)}
+            onInsertMessage={(message) => {
+              // 调整方向：排队 → 插队（闪电标记，直到发送出去）。
+              stateApi.queuedFollowUpRemove(message.id);
+              stateApi.steeringMessagesAdd(message.id);
+              sendMessage("steer", message.text, message.id);
+            }}
+            onEditMessage={(message) => {
+              // reedit：把消息回写到输入框；若该条尚未完成（乐观/排队中）则移除，
+              // 编辑后重新发送。
+              stateApi.chatInput(message.text);
+              if (message.images?.length) {
+                const matched = chat.images.filter((img) => message.images?.includes(img.uri));
+                stateApi.chatImages(matched);
+              }
+              if (pendingPromptRef.current?.id === message.id) {
+                clearPendingPrompt(true);
+                stateApi.streaming(false);
+              } else {
+                stateApi.removeMessage(message.id);
+              }
+            }}
             onFetchRemote={fetchRemoteHtml}
-            queuedSteering={chat.queuedSteering}
             queuedFollowUp={chat.queuedFollowUp}
+            steeringMessages={chat.steeringMessages}
             model={chat.model}
             thinkingLevel={chat.thinkingLevel}
-            models={chat.availableModels}
-            thinkingLevels={chat.availableThinkingLevels}
-            contextUsage={chat.contextUsage}
-            compacting={chat.compacting}
+            configOptions={chat.configOptions}
             loadingHistory={chat.loadingHistory}
-            onSelectModel={selectChatModel}
-            onSelectThinkingLevel={selectThinkingLevel}
-            onCompact={compactContext}
+            onSelectConfig={selectChatConfig}
+            autoOpenSettings={autoOpenSettings}
           />
+          {Object.values(chat.clientRequests)[0] ? (
+            <AcpRequestPanel
+              request={Object.values(chat.clientRequests)[0]}
+              onRespond={(result) => {
+                const request = Object.values(chat.clientRequests)[0];
+                if (!request) return;
+                const sent = tunnel.sendRaw(request.hostId, acpResponse(request.id, result));
+                if (sent) {
+                  stateApi.removeClientRequest(request.id);
+                } else {
+                  stateApi.notice("回复发送失败，请重试");
+                }
+              }}
+            />
+          ) : null}
         </SafeAreaView>
       ) : (
         <View style={[styles.safe, { backgroundColor: colors.background }]}>
@@ -1205,16 +1458,9 @@ export default function App() {
                     stateApi.page("sessions");
                   }}
                   creatingProjectId={session.creatingProjectId}
-                  models={
-                    hosts.slots[
-                      allProjects.find((item) => item.id === session.creatingProjectId)?.hostId ||
-                        ""
-                    ]?.models || []
-                  }
-                  selectedModel={session.creationModel}
-                  selectedThinkingLevel={session.creationThinkingLevel}
-                  onSelectModel={stateApi.creationModel}
-                  onSelectThinkingLevel={stateApi.creationThinking}
+                  availableAgents={availableAgents}
+                  selectedAgentId={session.creationAgentId}
+                  onSelectAgent={stateApi.creationAgent}
                   onCancelCreate={() => stateApi.creatingProject("")}
                   refreshing={refreshingProjects}
                   onRefresh={onRefreshProjects}
@@ -1272,6 +1518,7 @@ export default function App() {
         </View>
       )}
       {noticeToast}
+      {syncBar}
     </ColorContext.Provider>
   );
 }
@@ -1309,4 +1556,14 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   toastText: { flex: 1, fontSize: 12, lineHeight: 17, fontWeight: "600" },
+  syncBar: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    paddingVertical: 3,
+    alignItems: "center",
+    zIndex: 20,
+  },
+  syncBarText: { color: "#fff", fontSize: 10, fontWeight: "700" },
 });

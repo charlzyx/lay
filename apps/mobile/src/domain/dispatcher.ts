@@ -1,9 +1,7 @@
 import { createMessageId } from "./id";
-import { parseHistory, reconcileHistory } from "./history";
 import { errorMessage, type InboundMessage, type OutboundMessage } from "./protocol";
-import type { AssistantMessageLike, ToolResultLike } from "./protocol";
 import type { AppState, StateUpdate } from "./state";
-import type { Project, Session, ToolCall } from "./types";
+import type { Project, Session } from "./types";
 
 export type TunnelCmd = { type: "send"; hostId: string; msg: OutboundMessage };
 export type InboundEffect = { updates: StateUpdate[]; tunnelCmds: TunnelCmd[] };
@@ -31,6 +29,7 @@ export function handleInbound(msg: InboundMessage, hostId: string): InboundEffec
     }));
     send({ type: "projects.list", id: createMessageId() });
     send({ type: "models.list", id: createMessageId() });
+    send({ type: "agents.list", id: createMessageId() });
     return { updates, tunnelCmds };
   }
 
@@ -40,73 +39,6 @@ export function handleInbound(msg: InboundMessage, hostId: string): InboundEffec
       break;
     case "bridge.error":
       fail(errorMessage(msg));
-      break;
-    case "response":
-      if (msg.command === "get_messages" && msg.success && msg.data) {
-        const messages = parseHistory(msg.data.messages);
-        updates.push((state) => ({
-          ...state,
-          chat: {
-            ...state.chat,
-            messages: reconcileHistory(state.chat.messages, messages),
-            loadingHistory: false,
-          },
-        }));
-      } else if (msg.success && msg.data) {
-        const data = msg.data;
-        if (msg.command === "get_state") {
-          updates.push((state) => ({
-            ...state,
-            chat: {
-              ...state.chat,
-              model: data.model ?? state.chat.model,
-              thinkingLevel: data.thinkingLevel ?? state.chat.thinkingLevel,
-            },
-          }));
-        }
-        if (msg.command === "get_available_models" && data.models) {
-          updates.push((state) => ({
-            ...state,
-            chat: { ...state.chat, availableModels: data.models! },
-          }));
-        }
-        if (msg.command === "get_available_thinking_levels" && data.levels) {
-          updates.push((state) => ({
-            ...state,
-            chat: { ...state.chat, availableThinkingLevels: data.levels! },
-          }));
-        }
-        if (msg.command === "get_session_stats" && data.contextUsage) {
-          updates.push((state) => ({
-            ...state,
-            chat: { ...state.chat, contextUsage: data.contextUsage! },
-          }));
-        }
-        if (msg.command === "set_model" || msg.command === "set_thinking_level") {
-          notice(msg.command === "set_model" ? "模型已切换" : "思考强度已更新");
-          send({ type: "get_state", id: createMessageId() });
-          send({ type: "get_session_stats", id: createMessageId() });
-        }
-        if (msg.command === "compact") {
-          updates.push((state) => ({ ...state, chat: { ...state.chat, compacting: false } }));
-          notice(
-            `上下文已压缩：${data.tokensBefore ?? ""} → 约 ${data.estimatedTokensAfter ?? ""} tokens`,
-          );
-          send({ type: "get_state", id: createMessageId() });
-          send({ type: "get_session_stats", id: createMessageId() });
-        }
-      } else if (!msg.success) {
-        if (msg.command === "compact") {
-          updates.push((state) => ({ ...state, chat: { ...state.chat, compacting: false } }));
-        }
-        if (msg.command === "get_messages") {
-          updates.push((state) => ({
-            ...state,
-            chat: { ...state.chat, loadingHistory: false },
-          }));
-        }
-        fail(errorMessage(msg));
-      }
       break;
     case "projects.list.result":
       updates.push((state) => {
@@ -164,6 +96,9 @@ export function handleInbound(msg: InboundMessage, hostId: string): InboundEffec
       });
       break;
     case "session.created":
+      updates.push((state) => upsertSessionInSlot(state, hostId, msg.session));
+      send({ type: "session.attach", id: createMessageId(), sessionId: msg.session.id });
+      break;
     case "session.resumed":
       updates.push((state) => upsertSessionInSlot(state, hostId, msg.session));
       send({ type: "session.attach", id: createMessageId(), sessionId: msg.session.id });
@@ -192,7 +127,6 @@ export function handleInbound(msg: InboundMessage, hostId: string): InboundEffec
         chat: {
           ...state.chat,
           streaming: false,
-          compacting: false,
           streamKey: "",
           loadingHistory: true,
           model: msg.session.model
@@ -203,113 +137,13 @@ export function handleInbound(msg: InboundMessage, hostId: string): InboundEffec
           thinkingLevel: msg.session.thinkingLevel ?? null,
           availableModels: [],
           availableThinkingLevels: [],
-          contextUsage: null,
         },
         conn: { ...state.conn, status: "已连接", notice: "" },
       }));
-      // 历史以 ACP 拉取（session/load），不再使用 lay get_messages。
-      send({ type: "get_state", id: createMessageId() });
-      send({ type: "get_available_models", id: createMessageId() });
-      send({ type: "get_available_thinking_levels", id: createMessageId() });
-      send({ type: "get_session_stats", id: createMessageId() });
+      // 历史以 ACP 拉取（session/load），不再使用 lay 命令。
       break;
-    case "agent_start":
-      updates.push((state) => ({
-        ...state,
-        chat: { ...state.chat, streaming: true, streamKey: createMessageId() },
-        conn: { ...state.conn, status: "Pi 正在回复" },
-      }));
-      break;
-    case "message_update": {
-      const delta = msg.assistantMessageEvent;
-      const isText = delta?.type === "text_delta";
-      const isThinking = delta?.type === "thinking_delta";
-      const deltaText = isText || isThinking ? String(delta.delta ?? "") : "";
-      const toolCalls = extractToolCalls(msg.message?.content);
-      updates.push((state) => {
-        const streamKey = state.chat.streamKey || createMessageId();
-        const current = state.chat.messages.find((item) => item.id === streamKey);
-        if (!current)
-          return {
-            ...state,
-            chat: {
-              ...state.chat,
-              streamKey,
-              messages: [
-                ...state.chat.messages,
-                {
-                  id: streamKey,
-                  role: "assistant",
-                  text: isText ? deltaText : "",
-                  reasoning: isThinking ? deltaText : undefined,
-                  toolCalls: toolCalls.length ? toolCalls : undefined,
-                },
-              ],
-            },
-          };
-        return {
-          ...state,
-          chat: {
-            ...state.chat,
-            streamKey,
-            messages: state.chat.messages.map((item) =>
-              item.id !== streamKey
-                ? item
-                : {
-                    ...item,
-                    text: isText ? item.text + deltaText : item.text,
-                    reasoning: isThinking ? (item.reasoning || "") + deltaText : item.reasoning,
-                    toolCalls: toolCalls.length ? toolCalls : item.toolCalls,
-                  },
-            ),
-          },
-        };
-      });
-      break;
-    }
-    case "turn_end":
-      if (msg.toolResults?.length) {
-        const results = msg.toolResults.map((r) => ({
-          toolCallId: String(r.toolCallId ?? ""),
-          toolName: typeof r.toolName === "string" ? r.toolName : undefined,
-          text: extractResultText(r.content),
-          isError: r.isError === true,
-        }));
-        updates.push((state) => {
-          const streamKey = state.chat.streamKey;
-          if (!streamKey) return state;
-          return {
-            ...state,
-            chat: {
-              ...state.chat,
-              messages: state.chat.messages.map((item) =>
-                item.id === streamKey && item.role === "assistant"
-                  ? { ...item, toolResults: [...(item.toolResults || []), ...results] }
-                  : item,
-              ),
-            },
-          };
-        });
-      }
-      break;
-    case "agent_settled":
-      updates.push((state) => ({
-        ...state,
-        chat: { ...state.chat, streaming: false, streamKey: "", queuedSteering: [], queuedFollowUp: [] },
-        conn: { ...state.conn, status: "已连接" },
-      }));
-      send({ type: "get_messages", id: "history" });
-      send({ type: "get_session_stats", id: createMessageId() });
-      break;
-    case "queue_update":
-      updates.push((state) => ({
-        ...state,
-        chat: {
-          ...state.chat,
-          queuedSteering: Array.isArray(msg.steering) ? msg.steering.map(String) : [],
-          queuedFollowUp: Array.isArray(msg.followUp) ? msg.followUp.map(String) : [],
-        },
-      }));
+    case "agents.list.result":
+      updates.push((state) => ({ ...state, chat: { ...state.chat, availableAgents: msg.agents } }));
       break;
     case "models.list.result":
       updates.push((state) => ({
@@ -421,27 +255,4 @@ function removeProjectFromSlot(state: AppState, hostId: string, projectId: strin
       },
     },
   };
-}
-
-function extractToolCalls(content: AssistantMessageLike["content"] | undefined): ToolCall[] {
-  if (!content) return [];
-  const calls: ToolCall[] = [];
-  for (const part of content) {
-    if (part?.type === "toolCall" && typeof part.toolCallId === "string" && typeof part.toolName === "string") {
-      calls.push({
-        toolCallId: part.toolCallId,
-        toolName: part.toolName,
-        input: (part.input && typeof part.input === "object" ? part.input : {}) as Record<string, unknown>,
-      });
-    }
-  }
-  return calls;
-}
-
-function extractResultText(content: ToolResultLike["content"] | undefined): string {
-  if (!content) return "";
-  return content
-    .filter((p): p is { type: string; text?: unknown } => p?.type === "text")
-    .map((p) => String(p.text ?? ""))
-    .join("\n");
 }

@@ -1,19 +1,20 @@
 package connector
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
+	"log"
 	"strings"
+	"time"
 )
 
 // ACP (Agent Client Protocol) 对话侧实现。
 // lay-connector 通过现有 /v1/data 隧道承载 ACP，作为 ACP agent：
-// 接收 ACP 请求（JSON-RPC 2.0），并把附着会话的 pi (--mode rpc) 输出
-// 翻译为 ACP session/update 通知。
+// 接收 ACP 请求（JSON-RPC 2.0），并把附着会话的 ACP 运行时输出
+// 转发为 ACP session/update 通知。
 //
 // 工作区管理（项目/会话列表/选择）仍走现有 lay 协议；对话（prompt/流式/
-// 取消/历史回放）以 ACP 为标准。
+// 取消/历史回放）以 ACP 为标准，由外部 ACP agent 运行时处理。
 
 // ---- ACP JSON-RPC 信封 ----
 
@@ -26,9 +27,47 @@ func parseACPMessage(data []byte) (acpMessage, bool) {
 	return msg, true
 }
 
+func parseACPMessageOrResponse(data []byte) (acpMessage, bool) {
+	var msg acpMessage
+	if json.Unmarshal(data, &msg) != nil {
+		return msg, false
+	}
+	return msg, true
+}
+
+func isACPResponse(data []byte) bool {
+	msg, ok := parseACPMessageOrResponse(data)
+	return ok && msg.Method == "" && len(msg.ID) > 0 && (len(msg.Result) > 0 || msg.Error != nil)
+}
+
+func isExternalSession(session *managedPiSession) bool {
+	if session == nil {
+		return false
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.agentID != ""
+}
+
 type acpError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+// acpErrorDetails 提取 ACP 错误中的 data.details（如 codex 的 "no rollout found ..."），
+// 用于判断“空会话/无历史”等可恢复情况。
+func acpErrorDetails(e *acpError) string {
+	if e == nil || len(e.Data) == 0 {
+		return ""
+	}
+	var data struct {
+		Details string `json:"details"`
+	}
+	if json.Unmarshal(e.Data, &data) == nil && data.Details != "" {
+		return "(" + data.Details + ")"
+	}
+	return "(" + string(e.Data) + ")"
 }
 
 type acpMessage struct {
@@ -65,205 +104,49 @@ func acpErrorMessage(id json.RawMessage, code int, message string) []byte {
 	return b
 }
 
-// ---- ACP 内容块 ----
-
-type acpContentBlock struct {
-	Type     string `json:"type"`
-	Text     string `json:"text,omitempty"`
-	Data     string `json:"data,omitempty"`
-	MimeType string `json:"mimeType,omitempty"`
-}
-
-// blocksToPiPrompt 把 ACP 的 ContentBlock 数组转成 pi 的 prompt 文本与图片。
-func blocksToPiPrompt(blocks []acpContentBlock) (string, []piImage, error) {
-	var text strings.Builder
-	var images []piImage
-	for _, b := range blocks {
-		switch b.Type {
-		case "text":
-			text.WriteString(b.Text)
-		case "image":
-			if b.Data == "" {
-				return "", nil, errors.New("image block missing data")
-			}
-			mime := b.MimeType
-			if mime == "" {
-				mime = "image/jpeg"
-			}
-			images = append(images, piImage{Type: "image", Data: b.Data, MIMEType: mime})
-		default:
-			return "", nil, fmt.Errorf("unsupported content block: %s", b.Type)
-		}
-	}
-	if strings.TrimSpace(text.String()) == "" && len(images) == 0 {
-		return "", nil, errors.New("prompt is empty")
-	}
-	return text.String(), images, nil
-}
-
-// ---- pi 事件 → ACP 通知 ----
-
-// piLineToACP 把一行 pi RPC 输出翻译为 ACP session/update 通知参数列表。
-// 返回 (notifications, promptDone, stopReason)。
-func piLineToACP(sessionID string, line []byte, messageID string) ([]map[string]any, bool, string) {
-	var event struct {
-		Type    string `json:"type"`
-		Command string `json:"command"`
-		Success bool   `json:"success"`
-	}
-	if err := json.Unmarshal(line, &event); err != nil {
-		return nil, false, ""
-	}
-	switch event.Type {
-	case "agent_settled":
-		return nil, true, "end_turn"
-	case "message_update":
-		var mu struct {
-			AssistantMessageEvent *struct {
-				Type        string `json:"type"`
-				Delta       any    `json:"delta"`
-				ToolCallID  string `json:"toolCallId"`
-				ToolName    string `json:"toolName"`
-			} `json:"assistantMessageEvent"`
-		}
-		if json.Unmarshal(line, &mu) != nil || mu.AssistantMessageEvent == nil {
-			return nil, false, ""
-		}
-		ev := mu.AssistantMessageEvent
-		switch ev.Type {
-		case "text_delta":
-			return []map[string]any{acpUpdate(sessionID, "agent_message_chunk", messageID, map[string]any{"type": "text", "text": strOr(ev.Delta)})}, false, ""
-		case "thinking_delta":
-			return []map[string]any{acpUpdate(sessionID, "agent_thought_chunk", messageID, map[string]any{"type": "text", "text": strOr(ev.Delta)})}, false, ""
-		case "toolcall_start", "toolcall_end":
-			if ev.ToolCallID != "" {
-				tc := map[string]any{"toolCallId": ev.ToolCallID, "title": ev.ToolName, "kind": "other", "status": "in_progress"}
-				if ev.Type == "toolcall_end" {
-					tc["status"] = "completed"
-				}
-				return []map[string]any{acpUpdate(sessionID, "tool_call", messageID, tc)}, false, ""
-			}
-		}
-	}
-	return nil, false, ""
-}
-
-func acpUpdate(sessionID, kind, messageID string, content map[string]any) map[string]any {
-	return map[string]any{
-		"sessionId": sessionID,
-		"update": map[string]any{
-			"sessionUpdate": kind,
-			"messageId":     messageID,
-			"content":       content,
-		},
-	}
-}
-
-func strOr(v any) string {
-	if v == nil {
-		return ""
-	}
-	switch t := v.(type) {
-	case string:
-		return t
-	default:
-		return fmt.Sprintf("%v", t)
-	}
-}
-
-// piHistoryToACP 把 pi get_messages 返回的历史翻译为一组 ACP session/update 通知。
-func piHistoryToACP(sessionID string, rawMessages []json.RawMessage) []map[string]any {
-	var out []map[string]any
-	for index, raw := range rawMessages {
-		var msg struct {
-			Role    string          `json:"role"`
-			Content json.RawMessage `json:"content"`
-			ToolCallID string      `json:"toolCallId"`
-			ToolName  string       `json:"toolName"`
-			IsError   bool         `json:"isError"`
-		}
-		if json.Unmarshal(raw, &msg) != nil {
-			continue
-		}
-		messageID := fmt.Sprintf("history-%d", index)
-		switch msg.Role {
-		case "user":
-			for _, part := range historyContentParts(msg.Content) {
-				if part.Type == "text" {
-					out = append(out, acpUpdate(sessionID, "user_message_chunk", messageID, map[string]any{"type": "text", "text": part.Text}))
-				}
-			}
-		case "assistant":
-			for _, part := range historyContentParts(msg.Content) {
-				switch part.Type {
-				case "text":
-					out = append(out, acpUpdate(sessionID, "agent_message_chunk", messageID, map[string]any{"type": "text", "text": part.Text}))
-				case "thinking":
-					out = append(out, acpUpdate(sessionID, "agent_thought_chunk", messageID, map[string]any{"type": "text", "text": part.Text}))
-				case "toolCall":
-					out = append(out, acpUpdate(sessionID, "tool_call", messageID, map[string]any{"toolCallId": part.ToolCallID, "title": part.ToolName, "kind": "other", "status": "completed"}))
-				}
-			}
-		}
-	}
-	return out
-}
-
-type historyPart struct {
-	Type       string `json:"type"`
-	Text       string `json:"text"`
-	Thinking   string `json:"thinking"`
-	ToolCallID string `json:"toolCallId"`
-	ToolName   string `json:"toolName"`
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-}
-
-func historyContentParts(content json.RawMessage) []historyPart {
-	var parts []historyPart
-	if json.Unmarshal(content, &parts) != nil {
-		return nil
-	}
-	// toolCall 结构兼容 id/name 与 toolCallId/toolName 两种命名
-	for i := range parts {
-		if parts[i].Type == "toolCall" {
-			if parts[i].ToolCallID == "" {
-				parts[i].ToolCallID = parts[i].ID
-			}
-			if parts[i].ToolName == "" {
-				parts[i].ToolName = parts[i].Name
-			}
-		}
-	}
-	return parts
-}
-
 // ---- ACP 方法分发（基于附着会话） ----
 
 // handleACPMethod 分发一个 ACP 方法。attached 为当前附着的 lay 会话（可为 nil）。
+// 除 initialize（未附着时由 connector 应答，附着时回放存储的外部初始化结果）
+// 与本地 fs/read_text_file 外，所有方法都转发给外部 ACP 运行时。
 func (c *Connector) handleACPMethod(socket *clientSocket, attached *managedPiSession, msg acpMessage) {
-	switch msg.Method {
-	case "initialize":
-		c.acpInitialize(socket, msg)
-	case "session/prompt":
-		c.acpPrompt(socket, attached, msg)
-	case "session/cancel":
-		c.acpCancel(socket, attached, msg)
-	case "session/load":
-		c.acpLoad(socket, attached, msg)
-	case "session/set_config_option":
-		c.acpSetConfig(socket, attached, msg)
-	case "fs/read_text_file":
-		c.acpReadFile(socket, msg)
-	default:
-		if len(msg.ID) > 0 {
-			_ = socket.write(1, acpErrorMessage(msg.ID, -32601, "method not found"))
-		}
+	if msg.Method == "initialize" {
+		c.acpInitialize(socket, msg, attached)
+		return
 	}
+	if msg.Method == "fs/read_text_file" {
+		c.acpReadFile(socket, msg)
+		return
+	}
+	c.handleExternalACP(socket, attached, msg)
 }
 
-func (c *Connector) acpInitialize(socket *clientSocket, msg acpMessage) {
+// acpInitialize 应答 initialize：附着外部会话时回放存储的外部初始化结果，
+// 未附着时返回 connector 自身的 ACP 能力描述。
+func (c *Connector) acpInitialize(socket *clientSocket, msg acpMessage, attached *managedPiSession) {
 	if len(msg.ID) == 0 {
+		return
+	}
+	if isExternalSession(attached) {
+		attached.mu.Lock()
+		var backendResult map[string]any
+		if len(attached.externalInitResult) > 0 {
+			_ = json.Unmarshal(attached.externalInitResult, &backendResult)
+		}
+		attached.mu.Unlock()
+		response := map[string]any{"protocolVersion": 1}
+		if backendResult != nil {
+			if capabilities, ok := backendResult["agentCapabilities"]; ok {
+				response["agentCapabilities"] = capabilities
+			}
+			if info, ok := backendResult["agentInfo"]; ok {
+				response["agentInfo"] = info
+			}
+		}
+		if _, ok := response["agentCapabilities"]; !ok {
+			response["agentCapabilities"] = map[string]any{}
+		}
+		_ = socket.write(1, acpResponse(msg.ID, response))
 		return
 	}
 	_ = socket.write(1, acpResponse(msg.ID, map[string]any{
@@ -278,106 +161,223 @@ func (c *Connector) acpInitialize(socket *clientSocket, msg acpMessage) {
 				"close":  true,
 			},
 		},
-		"agentInfo": map[string]any{"name": "lay-connector (pi)", "version": "0.1"},
+		"agentInfo": map[string]any{"name": "lay-connector", "version": "0.1"},
 	}))
 }
 
-// acpPrompt 发送 prompt 到附着会话。
-func (c *Connector) acpPrompt(socket *clientSocket, attached *managedPiSession, msg acpMessage) {
-	if len(msg.ID) == 0 || attached == nil {
-		return
+func rewriteMobileToExternal(message acpMessage, layID, backendID string) acpMessage {
+	if len(message.Params) > 0 {
+		message.Params = rewriteSessionID(message.Params, layID, backendID)
 	}
-	var params struct {
-		Prompt []acpContentBlock `json:"prompt"`
+	if len(message.Result) > 0 {
+		message.Result = rewriteSessionID(message.Result, layID, backendID)
 	}
-	if json.Unmarshal(msg.Params, &params) != nil {
-		_ = socket.write(1, acpErrorMessage(msg.ID, -32602, "invalid params"))
-		return
-	}
-	text, images, err := blocksToPiPrompt(params.Prompt)
-	if err != nil {
-		_ = socket.write(1, acpErrorMessage(msg.ID, -32602, err.Error()))
-		return
-	}
-	attached.beginPrompt(msg.ID)
-	command := piCommand{ID: msg.ID, Type: "prompt", Message: &text, Images: images}
-	parsed, _ := json.Marshal(command)
-	if writeErr := attached.write(parsed); writeErr != nil {
-		attached.endPrompt(msg.ID)
-		_ = socket.write(1, acpErrorMessage(msg.ID, -32000, writeErr.Error()))
-		return
-	}
+	return message
 }
 
-// acpCancel 取消附着会话当前生成。
-func (c *Connector) acpCancel(socket *clientSocket, attached *managedPiSession, msg acpMessage) {
+func rewriteExternalToMobile(message acpMessage, layID, backendID string) acpMessage {
+	if len(message.Params) > 0 {
+		message.Params = rewriteSessionID(message.Params, backendID, layID)
+	}
+	if len(message.Result) > 0 {
+		message.Result = rewriteSessionID(message.Result, backendID, layID)
+	}
+	return message
+}
+
+func rewriteExternalMessage(message acpMessage, layID, backendID string) acpMessage {
+	return rewriteExternalToMobile(message, layID, backendID)
+}
+
+func rewriteSessionID(raw json.RawMessage, from, to string) json.RawMessage {
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return raw
+	}
+	var rewrite func(any) any
+	rewrite = func(v any) any {
+		if obj, ok := v.(map[string]any); ok {
+			for key, child := range obj {
+				if key == "sessionId" {
+					if str, ok := child.(string); ok && str == from {
+						obj[key] = to
+					}
+				} else {
+					obj[key] = rewrite(child)
+				}
+			}
+		} else if list, ok := v.([]any); ok {
+			for i := range list {
+				list[i] = rewrite(list[i])
+			}
+		}
+		return v
+	}
+	return func() json.RawMessage {
+		b, err := json.Marshal(rewrite(value))
+		if err != nil {
+			return raw
+		}
+		return b
+	}()
+}
+
+func (c *Connector) handleExternalACP(socket *clientSocket, attached *managedPiSession, msg acpMessage) {
 	if attached == nil {
-		if len(msg.ID) > 0 {
-			_ = socket.write(1, acpErrorMessage(msg.ID, -32001, "session not found"))
+		if len(msg.ID) > 0 && socket != nil {
+			_ = socket.write(1, acpErrorMessage(msg.ID, -32000, "external ACP runtime is unavailable"))
 		}
 		return
 	}
-	abort, _ := json.Marshal(piCommand{Type: "abort"})
-	_ = attached.write(abort)
-	if len(msg.ID) > 0 {
-		_ = socket.write(1, acpResponse(msg.ID, map[string]any{"stopReason": "cancelled"}))
+	runtime := attached.snapshotExternalRuntime()
+	if runtime == nil {
+		if len(msg.ID) > 0 && socket != nil {
+			_ = socket.write(1, acpErrorMessage(msg.ID, -32000, "external ACP runtime is unavailable"))
+		}
+		return
+	}
+	if msg.Method == "session/load" {
+		c.handleExternalLoad(socket, attached, runtime, msg)
+		return
+	}
+	if msg.Method == "session/set_config_option" {
+		log.Printf("[lay] set_config_option session=%s params=%s", attached.id, string(msg.Params))
+		msg = rewriteMobileToExternal(msg, attached.id, attached.backendSessionID)
+		msg.Params = rewriteConfigOptionID(msg.Params, true)
+		if err := runtime.send(msg); err != nil && len(msg.ID) > 0 && socket != nil {
+			_ = socket.write(1, acpErrorMessage(msg.ID, -32000, err.Error()))
+		}
+		return
+	}
+	msg = rewriteMobileToExternal(msg, attached.id, attached.backendSessionID)
+	if err := runtime.send(msg); err != nil && len(msg.ID) > 0 && socket != nil {
+		_ = socket.write(1, acpErrorMessage(msg.ID, -32000, err.Error()))
 	}
 }
 
-// acpLoad 请求历史：向 pi 发送 get_messages，响应到达时以 session/update 回放。
-func (c *Connector) acpLoad(socket *clientSocket, attached *managedPiSession, msg acpMessage) {
-	if len(msg.ID) == 0 || attached == nil {
+// handleExternalLoad 拦截移动端 session/load：补齐 backend 要求的 cwd/mcpServers，
+// 并在响应中注入 session/new 时缓存的 configOptions，供移动端设置模型/思考强度。
+func (c *Connector) handleExternalLoad(socket *clientSocket, attached *managedPiSession, runtime *acpProcess, msg acpMessage) {
+	if len(msg.ID) == 0 {
 		return
 	}
-	attached.beginLoad(msg.ID)
-	getMessages, _ := json.Marshal(piCommand{Type: "get_messages", ID: msg.ID})
-	if writeErr := attached.write(getMessages); writeErr != nil {
-		attached.endLoad(msg.ID)
-		_ = socket.write(1, acpErrorMessage(msg.ID, -32000, writeErr.Error()))
-		return
-	}
-}
-
-// acpSetConfig 设置会话配置（模型/思考强度），映射到 pi set_model / set_thinking_level。
-func (c *Connector) acpSetConfig(socket *clientSocket, attached *managedPiSession, msg acpMessage) {
-	if len(msg.ID) == 0 || attached == nil {
-		return
-	}
-	var raw map[string]any
-	if err := json.Unmarshal(msg.Params, &raw); err != nil {
-		_ = socket.write(1, acpErrorMessage(msg.ID, -32602, "invalid params"))
-		return
-	}
-	configID, _ := raw["configId"].(string)
-	value := ""
-	if v, ok := raw["value"].(string); ok {
-		value = v
-	} else if obj, ok := raw["value"].(map[string]any); ok {
-		value, _ = obj["value"].(string)
-	}
-	var cmd piCommand
-	switch configID {
-	case "model":
-		provider, modelID := splitModelRef(value)
-		cmd = piCommand{Type: "set_model", Provider: provider, ModelID: modelID}
-	case "thinkingLevel":
-		cmd = piCommand{Type: "set_thinking_level", Level: value}
-	default:
-		_ = socket.write(1, acpErrorMessage(msg.ID, -32602, "unknown configId"))
-		return
-	}
-	parsed, err := json.Marshal(cmd)
+	attached.mu.Lock()
+	backendID := attached.backendSessionID
+	cwd := attached.directory
+	configOptions := append(json.RawMessage(nil), attached.externalConfigOptions...)
+	attached.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	response, err := runtime.request(ctx, msg.ID, "session/load", map[string]any{
+		"sessionId":  backendID,
+		"cwd":        cwd,
+		"mcpServers": []any{},
+	})
 	if err != nil {
-		_ = socket.write(1, acpErrorMessage(msg.ID, -32603, "internal error"))
+		// 部分 agent（如 codex）对空会话/无历史的 load 返回 -32603
+		// （no rollout found / not found）。对新建会话这属于正常情况：
+		// 返回空历史即可，不当作失败暴露给客户端。
+		if looksLikeEmptySessionLoad(err) {
+			result := map[string]any{"sessionId": attached.id}
+			if len(configOptions) > 0 {
+				var opts any
+				if json.Unmarshal(configOptions, &opts) == nil {
+					result["configOptions"] = opts
+				}
+			}
+			_ = socket.write(1, acpResponse(msg.ID, result))
+			return
+		}
+		_ = socket.write(1, acpErrorMessage(msg.ID, -32000, err.Error()))
 		return
 	}
-	if writeErr := attached.write(parsed); writeErr != nil {
-		_ = socket.write(1, acpErrorMessage(msg.ID, -32000, writeErr.Error()))
-		return
+	result := map[string]any{}
+	if len(response.Result) > 0 {
+		_ = json.Unmarshal(response.Result, &result)
 	}
-	_ = socket.write(1, acpResponse(msg.ID, map[string]any{"ok": true}))
-	// 乐观回显，让客户端立即更新选择器
-	_ = socket.write(1, acpConfigUpdate(attached.id, configID, value))
+	result = rewriteSessionIDMap(result, backendID, attached.id)
+	if len(configOptions) > 0 {
+		var opts any
+		if json.Unmarshal(configOptions, &opts) == nil {
+			result["configOptions"] = opts
+		}
+	}
+	_ = socket.write(1, acpResponse(msg.ID, result))
+}
+
+// rewriteConfigOptionID 在 Lay 的 thinkingLevel 与 backend 的 thought_level 之间转换。
+// toBackend=true 时 Lay→backend，否则 backend→Lay。仅处理 configId 字段。
+// looksLikeEmptySessionLoad 判断 session/load 错误是否属于“空会话/无历史”的
+// 正常情况（部分 agent 返回 -32603 + no rollout / not found / empty）。
+func looksLikeEmptySessionLoad(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no rollout found") ||
+		strings.Contains(msg, "not found") ||
+		strings.Contains(msg, "empty session") ||
+		strings.Contains(msg, "no messages")
+}
+
+func rewriteConfigOptionID(raw json.RawMessage, toBackend bool) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var params map[string]any
+	if json.Unmarshal(raw, &params) != nil {
+		return raw
+	}
+	if toBackend {
+		if id, ok := params["configId"].(string); ok && id == "thinkingLevel" {
+			params["configId"] = "thought_level"
+		}
+	} else {
+		if id, ok := params["configId"].(string); ok && id == "thought_level" {
+			params["configId"] = "thinkingLevel"
+		}
+	}
+	b, err := json.Marshal(params)
+	if err != nil {
+		return raw
+	}
+	return b
+}
+
+// rewriteUpdateConfigOptionID 把 session/update 通知里 update.configId 的
+// thought_level 转回移动端使用的 thinkingLevel。
+func rewriteUpdateConfigOptionID(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var params map[string]any
+	if json.Unmarshal(raw, &params) != nil {
+		return raw
+	}
+	update, ok := params["update"].(map[string]any)
+	if !ok {
+		return raw
+	}
+	if id, ok := update["configId"].(string); ok && id == "thought_level" {
+		update["configId"] = "thinkingLevel"
+	}
+	b, err := json.Marshal(params)
+	if err != nil {
+		return raw
+	}
+	return b
+}
+
+// rewriteSessionIDMap 把结果中的 sessionId 从 backend 改写回 Lay id。
+func rewriteSessionIDMap(result map[string]any, from, to string) map[string]any {
+	for key, value := range result {
+		if key == "sessionId" {
+			if str, ok := value.(string); ok && str == from {
+				result[key] = to
+			}
+		}
+	}
+	return result
 }
 
 func splitModelRef(ref string) (provider, modelID string) {
@@ -404,17 +404,16 @@ func (c *Connector) acpReadFile(socket *clientSocket, msg acpMessage) {
 		return
 	}
 	var params struct {
-		URI string `json:"uri"`
+		Path string `json:"path"`
 	}
-	if json.Unmarshal(msg.Params, &params) != nil || params.URI == "" {
-		_ = socket.write(1, acpErrorMessage(msg.ID, -32602, "uri is required"))
+	if json.Unmarshal(msg.Params, &params) != nil || params.Path == "" {
+		_ = socket.write(1, acpErrorMessage(msg.ID, -32602, "path is required"))
 		return
 	}
-	path := strings.TrimPrefix(params.URI, "file://")
-	content, err := readRemoteTextFile(path)
+	content, err := readRemoteTextFile(params.Path)
 	if err != nil {
 		_ = socket.write(1, acpErrorMessage(msg.ID, -32000, err.Error()))
 		return
 	}
-	_ = socket.write(1, acpResponse(msg.ID, map[string]any{"uri": params.URI, "text": content}))
+	_ = socket.write(1, acpResponse(msg.ID, map[string]any{"path": params.Path, "text": content}))
 }

@@ -1,6 +1,6 @@
 {
   "name": "@lay/mobile",
-  "version": "0.1.18",
+  "version": "0.1.19",
   "private": true,
   "main": "index.ts",
   "scripts": {
@@ -34,6 +34,7 @@
     "react-native-mmkv": "^4.3.2",
     "react-native-nitro-modules": "^0.36.5",
     "react-native-reanimated": "4.5.1",
+    "react-native-worklets": "0.10.3",
     "react-native-reanimated-table": "0.0.2",
     "react-native-safe-area-context": "~5.6.2",
     "react-native-webview": "13.16.1"

@@ -149,7 +149,8 @@ func New(o Options) (*Connector, error) {
 	}
 	connector := &Connector{opts: o, data: make(map[*clientSocket]uint64)}
 	if o.Adapter == "pi" {
-		manager, err := newPiSessionManager(o.PiExecutable, o.PiModel, o.StatePath, layRenderInstructions)
+		// 渲染约定改为移动端首条消息注入，connector 保持透传纯净，不再注入。
+		manager, err := newPiSessionManager(o.PiExecutable, o.PiModel, o.StatePath, "", builtinAgentRegistry())
 		if err != nil {
 			return nil, err
 		}
@@ -472,12 +473,3 @@ func OptionsFromEnv(getenv func(string) string) (Options, error) {
 		LogMessages: getenv("LOG_MESSAGES") == "1",
 	}, nil
 }
-
-// layRenderInstructions 注入到 Pi 首次创建会话的系统提示词，
-// 让 agent 了解 Lay 移动端的渲染能力与输出约定。
-const layRenderInstructions = `[Lay 客户端渲染约定]
-你的回复会展示在 Lay 移动端：
-1. 画流程图、时序图、状态图时，用 mermaid 代码块输出（语言标记为 mermaid），客户端自动渲染为图形。
-2. 小段 HTML 用 html preview 代码块内嵌输出（如 html preview h=224，h 为预览高度、可省略），客户端自动渲染预览；避免直接粘贴大段 HTML 源码。
-3. 完整 HTML 页面先保存为本地文件（如 /tmp/demo.html），再用 html preview 代码块加 @ 路径输出（如 html preview @/tmp/demo.html），客户端自动读取并渲染该文件。
-4. Markdown 表格、代码块、列表、链接等标准语法均支持渲染。`

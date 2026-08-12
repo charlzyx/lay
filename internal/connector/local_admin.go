@@ -1,10 +1,13 @@
 package connector
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -52,13 +55,54 @@ func (c *Connector) startLocalServer() error {
 
 func localOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		host, _, err := net.SplitHostPort(req.RemoteAddr)
 		if err != nil || !net.ParseIP(host).IsLoopback() {
 			http.Error(w, "loopback only", http.StatusForbidden)
 			return
 		}
+		if isLocalMutation(req) && !validLocalMutation(w, req) {
+			return
+		}
 		next.ServeHTTP(w, req)
 	})
+}
+
+func isLocalMutation(req *http.Request) bool {
+	return req.Method == http.MethodPost || req.Method == http.MethodPut || req.Method == http.MethodDelete
+}
+
+func validLocalMutation(w http.ResponseWriter, req *http.Request) bool {
+	for _, header := range []string{"Origin", "Referer"} {
+		value := strings.TrimSpace(req.Header.Get(header))
+		if value == "" {
+			continue
+		}
+		parsed, err := url.Parse(value)
+		if err != nil || !sameLocalOrigin(req, parsed) {
+			localError(w, http.StatusForbidden, "Origin or Referer must match this loopback admin origin")
+			return false
+		}
+	}
+	mediaType := strings.TrimSpace(strings.SplitN(req.Header.Get("Content-Type"), ";", 2)[0])
+	if !strings.EqualFold(mediaType, "application/json") {
+		localError(w, http.StatusUnsupportedMediaType, "mutation requests require Content-Type: application/json")
+		return false
+	}
+	return true
+}
+
+func sameLocalOrigin(req *http.Request, origin *url.URL) bool {
+	if origin == nil || (origin.Scheme != "http" && origin.Scheme != "https") || origin.User != nil || origin.Host == "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(origin.Host)
+	if err != nil {
+		host = origin.Hostname()
+	}
+	return isLoopbackHost(host) && strings.EqualFold(origin.Host, req.Host)
 }
 
 func (c *Connector) LocalAddress() string {
@@ -104,8 +148,14 @@ func (c *Connector) localPage(w http.ResponseWriter, req *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'")
-	_, _ = w.Write([]byte(localAdminHTML))
+	nonceBytes := make([]byte, 16)
+	if _, err := rand.Read(nonceBytes); err != nil {
+		http.Error(w, "unable to initialize admin page", http.StatusInternalServerError)
+		return
+	}
+	nonce := base64.RawStdEncoding.EncodeToString(nonceBytes)
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'nonce-"+nonce+"'; connect-src 'self'")
+	_, _ = w.Write([]byte(strings.Replace(localAdminHTML, "__LOCAL_ADMIN_NONCE__", nonce, 1)))
 }
 
 func (c *Connector) localStatus(w http.ResponseWriter, req *http.Request) {

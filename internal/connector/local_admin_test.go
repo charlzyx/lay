@@ -62,6 +62,13 @@ func TestLocalAdminPageAndAPI(t *testing.T) {
 	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "Lay Host") || !strings.Contains(string(body), "charlzyx/lay") {
 		t.Fatalf("status=%d body=%s", response.StatusCode, body)
 	}
+	csp := response.Header.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "script-src 'nonce-") || strings.Contains(csp, "script-src 'unsafe-inline'") {
+		t.Fatalf("unexpected CSP: %s", csp)
+	}
+	if strings.Contains(string(body), "onclick=") || !strings.Contains(string(body), "nonce=") || !strings.Contains(string(body), "data-action=") {
+		t.Fatalf("page still contains unsafe inline handlers or missing nonce/delegation: %s", body)
+	}
 	response, err = http.Get(base + "/api/status")
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +105,38 @@ func TestLocalAdminProjectLifecycle(t *testing.T) {
 	}
 }
 
+func TestLocalAdminRejectsUnsafeMutations(t *testing.T) {
+	_, base := startLocalAdminTest(t)
+	for _, test := range []struct {
+		name   string
+		header string
+		value  string
+		status int
+	}{
+		{"missing content type", "", "", http.StatusUnsupportedMediaType},
+		{"wrong content type", "Content-Type", "text/plain", http.StatusUnsupportedMediaType},
+		{"cross origin", "Origin", "http://evil.example", http.StatusForbidden},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodPost, base+"/api/projects", strings.NewReader(`{"name":"x","directory":"/tmp"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.header != "" {
+				req.Header.Set(test.header, test.value)
+			}
+			response, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Body.Close()
+			if response.StatusCode != test.status {
+				t.Fatalf("status=%d, want %d", response.StatusCode, test.status)
+			}
+		})
+	}
+}
+
 func TestLocalAdminRequiresLoopback(t *testing.T) {
 	handler := localOnly(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	request, _ := http.NewRequest(http.MethodGet, "http://host/", nil)
@@ -124,9 +163,7 @@ func localRequest(t *testing.T, method, endpoint, body string) *http.Response {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body != "" {
-		request.Header.Set("Content-Type", "application/json")
-	}
+	request.Header.Set("Content-Type", "application/json")
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)

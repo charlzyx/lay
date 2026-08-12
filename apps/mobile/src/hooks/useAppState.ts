@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import type { AppState, HostSlot, StateUpdate } from "../domain/state";
 import type {
+  AcpClientRequest,
   ChatMessage,
   Host,
   ModelOption,
@@ -8,7 +9,6 @@ import type {
   PromptImage,
   Session,
   ThinkingLevel,
-  ToolCall,
   User,
 } from "../domain/types";
 import { createMessageId } from "../domain/id";
@@ -38,7 +38,7 @@ export function createInitialState(relayUrl: string): AppState {
     relay: { url: relayUrl, pairingCode: "" },
     hosts: { list: [], activeId: "", connectedIds: [], slots: {} },
     nav: { page: "sessions", chatOpen: false },
-    conn: { status: "未连接", notice: "" },
+    conn: { status: "未连接", notice: "", syncing: false },
     session: {
       expandedProject: "",
       projectName: "",
@@ -48,22 +48,24 @@ export function createInitialState(relayUrl: string): AppState {
       creatingProjectId: "",
       creationModel: "",
       creationThinkingLevel: "medium",
+      creationAgentId: "pi",
     },
     chat: {
       messages: [],
       input: "",
       images: [],
       streaming: false,
-      compacting: false,
       streamKey: "",
       loadingHistory: false,
-      queuedSteering: [],
       queuedFollowUp: [],
+      steeringMessages: [],
       model: null,
       thinkingLevel: null,
       availableModels: [],
       availableThinkingLevels: [],
-      contextUsage: null,
+      configOptions: [],
+      availableAgents: [],
+      clientRequests: {},
     },
     ui: { theme: "light" },
   };
@@ -167,6 +169,8 @@ export function useAppState(relayUrl: string) {
         update((current) => ({ ...current, nav: { ...current.nav, chatOpen: false } })),
       notice: (notice: string) =>
         update((current) => ({ ...current, conn: { ...current.conn, notice } })),
+      syncing: (syncing: boolean) =>
+        update((current) => ({ ...current, conn: { ...current.conn, syncing } })),
       fail: (notice: string) =>
         update((current) => ({ ...current, conn: { ...current.conn, notice, status: "错误" } })),
       expandedProject: (expandedProject: string) =>
@@ -191,54 +195,71 @@ export function useAppState(relayUrl: string) {
           ...current,
           session: { ...current.session, creationThinkingLevel },
         })),
+      creationAgent: (creationAgentId: string) =>
+        update((current) => ({ ...current, session: { ...current.session, creationAgentId } })),
+      availableAgents: (availableAgents: import("../domain/types").AgentOption[]) =>
+        update((current) => ({ ...current, chat: { ...current.chat, availableAgents } })),
       chatInput: (input: string) =>
         update((current) => ({ ...current, chat: { ...current.chat, input } })),
       chatImages: (images: PromptImage[]) =>
         update((current) => ({ ...current, chat: { ...current.chat, images } })),
-      chatCompacting: (compacting: boolean) =>
-        update((current) => ({ ...current, chat: { ...current.chat, compacting } })),
       loadingHistory: (loadingHistory: boolean) =>
         update((current) => ({ ...current, chat: { ...current.chat, loadingHistory } })),
       configOptions: (parsed: {
-        models: ModelOption[];
         modelRef: string;
-        levels: string[];
-        level: string;
+        items: import("../domain/acp").AcpConfigOption[];
       }) =>
         update((current) => {
-          const model = parsed.modelRef
-            ? (parsed.models.find((m) => `${m.provider}/${m.id}` === parsed.modelRef) ?? null)
+          const modelItem = parsed.items.find((i) => i.id === "model");
+          const thoughtItem = parsed.items.find(
+            (i) => i.id === "thinkingLevel" || i.id === "thought_level",
+          );
+          const model = modelItem
+            ? {
+                provider: modelItem.currentValue.split("/")[0] || modelItem.currentValue,
+                id: modelItem.currentValue.split("/")[1] || modelItem.currentValue,
+                contextWindow: 0,
+                reasoning: false,
+              }
             : null;
           return {
             ...current,
             chat: {
               ...current.chat,
               model,
-              thinkingLevel: parsed.level as ThinkingLevel,
-              availableModels: parsed.models,
-              availableThinkingLevels: parsed.levels as ThinkingLevel[],
+              thinkingLevel: (thoughtItem?.currentValue || null) as ThinkingLevel | null,
+              availableModels: modelItem
+                ? modelItem.options.map((o) => {
+                    const [provider, id] = o.value.split("/");
+                    return { provider: provider || o.value, id: id || o.value, contextWindow: 0, reasoning: false };
+                  })
+                : [],
+              availableThinkingLevels: (thoughtItem?.options.map((o) => o.value) || []) as ThinkingLevel[],
+              configOptions: parsed.items,
             },
           };
         }),
       configUpdate: (configId: string, value: string) =>
         update((current) => {
-          if (configId === "model") {
-            const model =
-              current.chat.availableModels.find((m) => `${m.provider}/${m.id}` === value) ?? null;
-            return { ...current, chat: { ...current.chat, model } };
-          }
-          if (configId === "thinkingLevel") {
-            return {
-              ...current,
-              chat: { ...current.chat, thinkingLevel: value as ThinkingLevel },
-            };
-          }
-          return current;
+          const model =
+            configId === "model"
+              ? (current.chat.availableModels.find(
+                  (m) => `${m.provider}/${m.id}` === value,
+                ) ?? null)
+              : current.chat.model;
+          const thinkingLevel =
+            configId === "thinkingLevel" || configId === "thought_level"
+              ? (value as ThinkingLevel)
+              : current.chat.thinkingLevel;
+          const configOptions = current.chat.configOptions.map((item) =>
+            item.id === configId ? { ...item, currentValue: value } : item,
+          );
+          return { ...current, chat: { ...current.chat, model, thinkingLevel, configOptions } };
         }),
       chatMessages: (messages: ChatMessage[]) =>
         update((current) => ({ ...current, chat: { ...current.chat, messages } })),
-      // 仅当当前消息为空时才应用缓存，避免慢速的 AsyncStorage 读取覆盖
-      // 刚通过 get_messages 拉取到的权威历史，导致最新消息消失。
+      // 仅当当前消息为空时才应用缓存，避免慢速的本地存储读取
+      // 覆盖 ACP session/load 拉取到的权威历史，导致最新消息消失。
       chatMessagesIfEmpty: (messages: ChatMessage[]) =>
         update((current) =>
           current.chat.messages.length === 0
@@ -250,6 +271,54 @@ export function useAppState(relayUrl: string) {
           ...current,
           chat: { ...current.chat, messages: [...current.chat.messages, message] },
         })),
+      removeMessage: (id: string) =>
+        update((current) => ({
+          ...current,
+          chat: {
+            ...current.chat,
+            messages: current.chat.messages.filter((message) => message.id !== id),
+          },
+        })),
+      queuedFollowUpAdd: (id: string) =>
+        update((current) =>
+          current.chat.queuedFollowUp.includes(id)
+            ? current
+            : {
+                ...current,
+                chat: {
+                  ...current.chat,
+                  queuedFollowUp: [...current.chat.queuedFollowUp, id],
+                },
+              },
+        ),
+      queuedFollowUpRemove: (id: string) =>
+        update((current) => ({
+          ...current,
+          chat: {
+            ...current.chat,
+            queuedFollowUp: current.chat.queuedFollowUp.filter((qid) => qid !== id),
+          },
+        })),
+      steeringMessagesAdd: (id: string) =>
+        update((current) =>
+          current.chat.steeringMessages.includes(id)
+            ? current
+            : {
+                ...current,
+                chat: {
+                  ...current.chat,
+                  steeringMessages: [...current.chat.steeringMessages, id],
+                },
+              },
+        ),
+      steeringMessagesRemove: (id: string) =>
+        update((current) => ({
+          ...current,
+          chat: {
+            ...current.chat,
+            steeringMessages: current.chat.steeringMessages.filter((sid) => sid !== id),
+          },
+        })),
       clearChat: () =>
         update((current) => ({
           ...current,
@@ -259,15 +328,15 @@ export function useAppState(relayUrl: string) {
             input: "",
             images: [],
             streaming: false,
-            compacting: false,
             streamKey: "",
-            queuedSteering: [],
             queuedFollowUp: [],
+            steeringMessages: [],
             model: null,
             thinkingLevel: null,
             availableModels: [],
             availableThinkingLevels: [],
-            contextUsage: null,
+            configOptions: [],
+            clientRequests: {},
           },
         })),
       controls: (
@@ -278,78 +347,35 @@ export function useAppState(relayUrl: string) {
           >
         >,
       ) => update((current) => ({ ...current, chat: { ...current.chat, ...patch } })),
-      contextUsage: (contextUsage: AppState["chat"]["contextUsage"]) =>
-        update((current) => ({ ...current, chat: { ...current.chat, contextUsage } })),
-      streaming: (streaming: boolean) =>
+      enqueueClientRequest: (request: AcpClientRequest) =>
         update((current) => ({
           ...current,
-          chat: { ...current.chat, streaming, streamKey: streaming ? createMessageId() : "" },
+          chat: {
+            ...current.chat,
+            clientRequests: { ...current.chat.clientRequests, [String(request.id)]: request },
+          },
+        })),
+      removeClientRequest: (id: string | number) =>
+        update((current) => {
+          const clientRequests = { ...current.chat.clientRequests };
+          delete clientRequests[String(id)];
+          return { ...current, chat: { ...current.chat, clientRequests } };
+        }),
+      clearClientRequests: () =>
+        update((current) => ({ ...current, chat: { ...current.chat, clientRequests: {} } })),
+      streaming: (streaming: boolean, id?: string) =>
+        update((current) => ({
+          ...current,
+          chat: {
+            ...current.chat,
+            streaming,
+            // 回复开始时用该轮 prompt 请求 id 稳定派生消息 id；
+            // 结束时保留 streamKey，避免 followUp 间隙到达的 chunk 新建随机消息。
+            streamKey: streaming ? id || createMessageId() : current.chat.streamKey,
+          },
           conn: { ...current.conn, status: streaming ? "Pi 正在回复" : "已连接" },
         })),
-      appendDelta: (delta: string, thinking: boolean) =>
-        update((current) => {
-          const streamKey = current.chat.streamKey || createMessageId();
-          const message = current.chat.messages.find((item) => item.id === streamKey);
-          if (!message)
-            return {
-              ...current,
-              chat: {
-                ...current.chat,
-                streamKey,
-                messages: [
-                  ...current.chat.messages,
-                  {
-                    id: streamKey,
-                    role: "assistant",
-                    text: thinking ? "" : delta,
-                    reasoning: thinking ? delta : undefined,
-                  },
-                ],
-              },
-            };
-          return {
-            ...current,
-            chat: {
-              ...current.chat,
-              streamKey,
-              messages: current.chat.messages.map((item) =>
-                item.id !== streamKey
-                  ? item
-                  : thinking
-                    ? { ...item, reasoning: (item.reasoning || "") + delta }
-                    : { ...item, text: item.text + delta },
-              ),
-            },
-          };
-        }),
-      appendToolCall: (toolCall: ToolCall) =>
-        update((current) => {
-          const streamKey = current.chat.streamKey || createMessageId();
-          const message = current.chat.messages.find((item) => item.id === streamKey);
-          const next = [...(message?.toolCalls || []), toolCall];
-          if (!message)
-            return {
-              ...current,
-              chat: {
-                ...current.chat,
-                streamKey,
-                messages: [
-                  ...current.chat.messages,
-                  { id: streamKey, role: "assistant", text: "", toolCalls: [toolCall] },
-                ],
-              },
-            };
-          return {
-            ...current,
-            chat: {
-              ...current.chat,
-              streamKey,
-              messages: current.chat.messages.map((item) =>
-                item.id !== streamKey ? item : { ...item, toolCalls: next },
-              ),
-            },
-          };
-        }),
+
       toggleTheme: () =>
         update((current) => ({
           ...current,

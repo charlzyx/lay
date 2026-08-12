@@ -2,123 +2,19 @@ package connector
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
-func TestPiLineToACPTextDelta(t *testing.T) {
-	line := []byte(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Hello "}}`)
-	notifs, done, reason := piLineToACP("sess1", line, "req-1")
-	if done {
-		t.Fatalf("unexpected done: %v", reason)
+func TestRewriteSessionIDsBothDirections(t *testing.T) {
+	message := acpMessage{ID: json.RawMessage(`1`), Params: json.RawMessage(`{"sessionId":"lay-1","nested":{"sessionId":"lay-1","other":"lay-1"}}`), Result: json.RawMessage(`{"sessionId":"lay-1","items":[{"sessionId":"lay-1"}]}`)}
+	external := rewriteMobileToExternal(message, "lay-1", "backend-1")
+	if !strings.Contains(string(external.Params), `"sessionId":"backend-1"`) || strings.Contains(string(external.Params), `"other":"backend-1"`) || !strings.Contains(string(external.Result), `"sessionId":"backend-1"`) {
+		t.Fatalf("mobile to external rewrite=%s %s", external.Params, external.Result)
 	}
-	if len(notifs) != 1 {
-		t.Fatalf("expected 1 notification, got %d", len(notifs))
-	}
-	upd, _ := notifs[0]["update"].(map[string]any)
-	if upd["sessionUpdate"] != "agent_message_chunk" {
-		t.Fatalf("expected agent_message_chunk, got %v", upd["sessionUpdate"])
-	}
-	if upd["messageId"] != "req-1" {
-		t.Fatalf("expected messageId req-1, got %v", upd["messageId"])
-	}
-	content, _ := upd["content"].(map[string]any)
-	if content["text"] != "Hello " {
-		t.Fatalf("expected text 'Hello ', got %v", content["text"])
-	}
-	if notifs[0]["sessionId"] != "sess1" {
-		t.Fatalf("expected sessionId sess1, got %v", notifs[0]["sessionId"])
-	}
-}
-
-func TestPiLineToACPThinkingDelta(t *testing.T) {
-	line := []byte(`{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"reasoning..."}}`)
-	notifs, _, _ := piLineToACP("s1", line, "req-1")
-	upd, _ := notifs[0]["update"].(map[string]any)
-	if upd["sessionUpdate"] != "agent_thought_chunk" {
-		t.Fatalf("expected agent_thought_chunk, got %v", upd["sessionUpdate"])
-	}
-}
-
-func TestPiLineToACPSettled(t *testing.T) {
-	line := []byte(`{"type":"agent_settled"}`)
-	notifs, done, reason := piLineToACP("s1", line, "req-1")
-	if !done || reason != "end_turn" {
-		t.Fatalf("expected done end_turn, got %v %v", done, reason)
-	}
-	if len(notifs) != 0 {
-		t.Fatalf("expected no notifications on settle")
-	}
-}
-
-func TestPiLineToACPToolCallEnd(t *testing.T) {
-	line := []byte(`{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","toolCallId":"call_1","toolName":"bash"}}`)
-	notifs, _, _ := piLineToACP("s1", line, "req-1")
-	upd, _ := notifs[0]["update"].(map[string]any)
-	if upd["sessionUpdate"] != "tool_call" {
-		t.Fatalf("expected tool_call, got %v", upd["sessionUpdate"])
-	}
-	content, _ := upd["content"].(map[string]any)
-	if content["status"] != "completed" || content["toolCallId"] != "call_1" {
-		t.Fatalf("unexpected tool_call content: %v", content)
-	}
-}
-
-func TestPiHistoryToACP(t *testing.T) {
-	messages := []json.RawMessage{
-		json.RawMessage(`{"role":"user","content":[{"type":"text","text":"hi"}]}`),
-		json.RawMessage(`{"role":"assistant","content":[{"type":"thinking","thinking":"hmm"},{"type":"text","text":"hello"},{"type":"toolCall","id":"c1","name":"bash","arguments":{}}]}`),
-	}
-	notifs := piHistoryToACP("s1", messages)
-	if len(notifs) != 4 {
-		t.Fatalf("expected 4 notifications, got %d: %v", len(notifs), notifs)
-	}
-	// user message chunk
-	upd0, _ := notifs[0]["update"].(map[string]any)
-	if upd0["sessionUpdate"] != "user_message_chunk" {
-		t.Fatalf("expected user_message_chunk, got %v", upd0["sessionUpdate"])
-	}
-	// assistant thought
-	upd1, _ := notifs[1]["update"].(map[string]any)
-	if upd1["sessionUpdate"] != "agent_thought_chunk" {
-		t.Fatalf("expected agent_thought_chunk, got %v", upd1["sessionUpdate"])
-	}
-	// assistant text
-	upd2, _ := notifs[2]["update"].(map[string]any)
-	if upd2["sessionUpdate"] != "agent_message_chunk" {
-		t.Fatalf("expected agent_message_chunk, got %v", upd2["sessionUpdate"])
-	}
-	// tool_call
-	upd3, _ := notifs[3]["update"].(map[string]any)
-	if upd3["sessionUpdate"] != "tool_call" {
-		t.Fatalf("expected tool_call, got %v", upd3["sessionUpdate"])
-	}
-	content, _ := upd3["content"].(map[string]any)
-	if content["toolCallId"] != "c1" || content["title"] != "bash" {
-		t.Fatalf("unexpected tool_call content: %v", content)
-	}
-}
-
-func TestBlocksToPiPrompt(t *testing.T) {
-	blocks := []acpContentBlock{
-		{Type: "text", Text: "Hello"},
-		{Type: "image", Data: "aGVsbG8=", MimeType: "image/png"},
-	}
-	text, images, err := blocksToPiPrompt(blocks)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if text != "Hello" {
-		t.Fatalf("expected 'Hello', got %q", text)
-	}
-	if len(images) != 1 || images[0].Data != "aGVsbG8=" || images[0].MIMEType != "image/png" {
-		t.Fatalf("unexpected images: %+v", images)
-	}
-}
-
-func TestBlocksToPiPromptEmpty(t *testing.T) {
-	_, _, err := blocksToPiPrompt(nil)
-	if err == nil {
-		t.Fatalf("expected error for empty prompt")
+	mobile := rewriteExternalToMobile(external, "lay-1", "backend-1")
+	if !strings.Contains(string(mobile.Params), `"sessionId":"lay-1"`) || !strings.Contains(string(mobile.Result), `"sessionId":"lay-1"`) {
+		t.Fatalf("external to mobile rewrite=%s %s", mobile.Params, mobile.Result)
 	}
 }
 
@@ -186,5 +82,48 @@ func TestACPFraming(t *testing.T) {
 	}
 	if err := json.Unmarshal(msg.Result, &result); err != nil || result.SessionID != "abc" {
 		t.Fatalf("unexpected result: %v %v", result, err)
+	}
+}
+
+func TestACPMessageErrorEnvelope(t *testing.T) {
+	b := acpErrorMessage(json.RawMessage(`"e1"`), -32602, "bad params")
+	var msg acpMessage
+	if err := json.Unmarshal(b, &msg); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if msg.Error == nil || msg.Error.Code != -32602 || msg.Error.Message != "bad params" || string(msg.ID) != `"e1"` {
+		t.Fatalf("unexpected error envelope: %+v", msg)
+	}
+}
+
+func TestRewriteConfigOptionID(t *testing.T) {
+	toBackend := rewriteConfigOptionID(json.RawMessage(`{"configId":"thinkingLevel","value":"high"}`), true)
+	var params map[string]any
+	if err := json.Unmarshal(toBackend, &params); err != nil || params["configId"] != "thought_level" {
+		t.Fatalf("toBackend: %s err=%v", toBackend, err)
+	}
+	toMobile := rewriteConfigOptionID(json.RawMessage(`{"configId":"thought_level","value":"high"}`), false)
+	if err := json.Unmarshal(toMobile, &params); err != nil || params["configId"] != "thinkingLevel" {
+		t.Fatalf("toMobile: %s err=%v", toMobile, err)
+	}
+}
+
+func TestRewriteUpdateConfigOptionID(t *testing.T) {
+	raw := json.RawMessage(`{"sessionId":"s1","update":{"sessionUpdate":"config_option_update","configId":"thought_level","value":"high"}}`)
+	out := rewriteUpdateConfigOptionID(raw)
+	var params struct {
+		Update struct {
+			ConfigID string `json:"configId"`
+		} `json:"update"`
+	}
+	if err := json.Unmarshal(out, &params); err != nil || params.Update.ConfigID != "thinkingLevel" {
+		t.Fatalf("out=%s err=%v", out, err)
+	}
+}
+
+func TestRewriteSessionIDMap(t *testing.T) {
+	result := rewriteSessionIDMap(map[string]any{"sessionId": "backend-1", "keep": "x"}, "backend-1", "lay-1")
+	if result["sessionId"] != "lay-1" || result["keep"] != "x" {
+		t.Fatalf("result=%+v", result)
 	}
 }

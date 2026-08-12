@@ -3,7 +3,6 @@ package connector
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,21 +10,15 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"runtime"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 )
 
 const (
-	piRPCMaxLine        = 768 * 1024
-	piPromptMaxLen      = 128 * 1024
-	piPromptMaxImages   = 2
-	piPromptImageMaxLen = 256 * 1024
-	piControlMaxLen     = 128 * 1024
-	piModelsMaxOutput   = 1 << 20
-	piModelsTimeout     = 10 * time.Second
+	piRPCMaxLine      = 768 * 1024
+	piModelsMaxOutput = 1 << 20
+	piModelsTimeout   = 10 * time.Second
 )
 
 type bridgeError struct {
@@ -38,89 +31,6 @@ type bridgeProcessExit struct {
 	Type        string `json:"type"`
 	ExitCode    int    `json:"exitCode"`
 	Recoverable bool   `json:"recoverable"`
-}
-
-type piImage struct {
-	Type     string `json:"type"`
-	Data     string `json:"data"`
-	MIMEType string `json:"mimeType"`
-}
-
-type piCommand struct {
-	ID                 json.RawMessage `json:"id,omitempty"`
-	Type               string          `json:"type"`
-	Message            *string         `json:"message,omitempty"`
-	Images             []piImage       `json:"images,omitempty"`
-	StreamingBehavior  string          `json:"streamingBehavior,omitempty"`
-	Provider           string          `json:"provider,omitempty"`
-	ModelID            string          `json:"modelId,omitempty"`
-	Level              string          `json:"level,omitempty"`
-	CustomInstructions string          `json:"customInstructions,omitempty"`
-}
-
-func parsePiCommand(data []byte) ([]byte, error) {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	var command piCommand
-	if err := decoder.Decode(&command); err != nil {
-		return nil, errors.New("command must be a valid JSON object")
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return nil, errors.New("command must contain exactly one JSON object")
-	}
-	if len(command.ID) > 0 {
-		var id any
-		if json.Unmarshal(command.ID, &id) != nil {
-			return nil, errors.New("invalid command id")
-		}
-		switch id.(type) {
-		case string, float64:
-		default:
-			return nil, errors.New("command id must be a string or number")
-		}
-	}
-	switch command.Type {
-	case "prompt":
-		if command.Message == nil || strings.TrimSpace(*command.Message) == "" || len(*command.Message) > piPromptMaxLen {
-			return nil, errors.New("prompt message must be non-empty and within the size limit")
-		}
-		if command.Provider != "" || command.ModelID != "" || command.Level != "" || command.CustomInstructions != "" {
-			return nil, errors.New("unexpected command fields")
-		}
-		if command.StreamingBehavior != "" && command.StreamingBehavior != "steer" && command.StreamingBehavior != "followUp" {
-			return nil, errors.New("streamingBehavior must be steer or followUp")
-		}
-		if len(command.Images) > piPromptMaxImages {
-			return nil, errors.New("prompt has too many images")
-		}
-		for _, image := range command.Images {
-			if image.Type != "image" || image.Data == "" || len(image.Data) > piPromptImageMaxLen || !strings.HasPrefix(image.MIMEType, "image/") {
-				return nil, errors.New("prompt images must contain bounded image data and an image MIME type")
-			}
-			if _, err := base64.StdEncoding.DecodeString(image.Data); err != nil {
-				return nil, errors.New("prompt images must contain base64 data")
-			}
-		}
-	case "set_model":
-		if command.Message != nil || len(command.Images) > 0 || command.Level != "" || command.CustomInstructions != "" || !validControlValue(command.Provider) || !validControlValue(command.ModelID) {
-			return nil, errors.New("set_model requires bounded provider and modelId")
-		}
-	case "set_thinking_level":
-		if command.Message != nil || len(command.Images) > 0 || command.Provider != "" || command.ModelID != "" || command.CustomInstructions != "" || !validThinkingLevel(command.Level) {
-			return nil, errors.New("set_thinking_level requires a valid level")
-		}
-	case "compact":
-		if command.Message != nil || len(command.Images) > 0 || command.Provider != "" || command.ModelID != "" || command.Level != "" || len(command.CustomInstructions) > piControlMaxLen {
-			return nil, errors.New("compact has invalid fields")
-		}
-	case "abort", "get_state", "get_messages", "get_available_models", "get_available_thinking_levels", "get_session_stats":
-		if command.Message != nil || len(command.Images) > 0 || command.Provider != "" || command.ModelID != "" || command.Level != "" || command.CustomInstructions != "" {
-			return nil, errors.New("unexpected command fields")
-		}
-	default:
-		return nil, errors.New("command is not allowed")
-	}
-	return json.Marshal(command)
 }
 
 func validControlValue(value string) bool {
@@ -203,57 +113,6 @@ func piRuntimeEnv(environ []string) []string {
 		env = append(env, entry)
 	}
 	return append(env, "PI_SKIP_VERSION_CHECK=1")
-}
-
-type piProcess struct {
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	stdout    io.ReadCloser
-	waitDone  chan struct{}
-	waitErr   error
-	writeMu   sync.Mutex
-	closeOnce sync.Once
-}
-
-func piRPCArgs(model, sessionID, thinkingLevel, appendSystemPrompt string) []string {
-	args := []string{"--mode", "rpc", "--approve"}
-	if model != "" {
-		args = append(args, "--model", model)
-	}
-	if thinkingLevel != "" {
-		args = append(args, "--thinking", thinkingLevel)
-	}
-	if sessionID != "" {
-		args = append(args, "--session-id", sessionID)
-	}
-	if appendSystemPrompt != "" {
-		args = append(args, "--append-system-prompt", appendSystemPrompt)
-	}
-	return args
-}
-
-func startPiProcess(ctx context.Context, executable, cwd, model, sessionID, thinkingLevel, appendSystemPrompt string) (*piProcess, error) {
-	cmd := exec.CommandContext(ctx, executable, piRPCArgs(model, sessionID, thinkingLevel, appendSystemPrompt)...)
-	cmd.Dir = cwd
-	cmd.Env = piRuntimeEnv(os.Environ())
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	cmd.Stderr = io.Discard
-	if err = cmd.Start(); err != nil {
-		return nil, err
-	}
-	process := &piProcess{cmd: cmd, stdin: stdin, stdout: stdout, waitDone: make(chan struct{})}
-	go func() {
-		process.waitErr = cmd.Wait()
-		close(process.waitDone)
-	}()
-	return process, nil
 }
 
 type modelOption struct {
@@ -362,45 +221,6 @@ func parseContextToken(value string) int {
 		return 0
 	}
 	return parseContextWindow(match[1], match[2])
-}
-
-func (p *piProcess) writeJSON(data []byte) error {
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
-	if _, err := p.stdin.Write(data); err != nil {
-		return err
-	}
-	_, err := p.stdin.Write([]byte{'\n'})
-	return err
-}
-
-func (p *piProcess) close() {
-	p.closeOnce.Do(func() {
-		abort, _ := json.Marshal(piCommand{Type: "abort"})
-		_ = p.writeJSON(abort)
-		_ = p.stdin.Close()
-		select {
-		case <-p.waitDone:
-			return
-		case <-time.After(500 * time.Millisecond):
-		}
-		if p.cmd.Process != nil {
-			if runtime.GOOS == "windows" {
-				_ = p.cmd.Process.Kill()
-			} else {
-				_ = p.cmd.Process.Signal(os.Interrupt)
-			}
-		}
-		select {
-		case <-p.waitDone:
-			return
-		case <-time.After(500 * time.Millisecond):
-		}
-		if p.cmd.Process != nil {
-			_ = p.cmd.Process.Kill()
-		}
-		<-p.waitDone
-	})
 }
 
 func exitCode(err error) int {
