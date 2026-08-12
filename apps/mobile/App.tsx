@@ -35,7 +35,9 @@ import {
   acpInitialize,
   acpPrompt,
   acpSessionLoad,
+  acpSetConfigOption,
   parseAcpSessionUpdate,
+  parseConfigOptions,
   type AcpContentBlock,
   type AcpUpdate,
 } from "./src/domain/acp";
@@ -174,6 +176,8 @@ export default function App() {
           toolName: update.title || "tool",
           input: {},
         });
+      else if (update.sessionUpdate === "config_option_update")
+        stateApi.configUpdate(update.configId, update.value);
     },
     [stateApi],
   );
@@ -208,11 +212,13 @@ export default function App() {
         return;
       }
       if (result.sessionId !== undefined) {
-        // session/load 完成：应用已回放的历史
+        // session/load 完成：应用已回放的历史与配置选项
         acpLoadingRef.current = false;
         stateApi.chatMessages([...acpHistoryRef.current]);
         acpHistoryRef.current = [];
         stateApi.loadingHistory(false);
+        const config = parseConfigOptions(result);
+        if (config) stateApi.configOptions(config);
         return;
       }
     }
@@ -937,35 +943,26 @@ export default function App() {
 
   const selectChatModel = useCallback(
     (model: string) => {
-      const separator = model.indexOf("/");
-      if (separator <= 0 || separator === model.length - 1) return;
-      if (
-        !tunnel.send(activeHostRef.current, {
-          type: "set_model",
-          id: createMessageId(),
-          provider: model.slice(0, separator),
-          modelId: model.slice(separator + 1),
-        })
-      ) {
+      const hostId = activeHostRef.current;
+      const sessionId = activeSessionRef.current?.id;
+      if (!hostId || !sessionId) return;
+      if (!tunnelRef.current?.sendRaw(hostId, acpSetConfigOption(createMessageId(), sessionId, "model", model))) {
         stateApi.fail("模型切换失败：设备连接已断开");
       }
     },
-    [tunnel],
+    [tunnelRef],
   );
 
   const selectThinkingLevel = useCallback(
     (level: ThinkingLevel) => {
-      if (
-        !tunnel.send(activeHostRef.current, {
-          type: "set_thinking_level",
-          id: createMessageId(),
-          level,
-        })
-      ) {
+      const hostId = activeHostRef.current;
+      const sessionId = activeSessionRef.current?.id;
+      if (!hostId || !sessionId) return;
+      if (!tunnelRef.current?.sendRaw(hostId, acpSetConfigOption(createMessageId(), sessionId, "thinkingLevel", level))) {
         stateApi.fail("思考强度更新失败：设备连接已断开");
       }
     },
-    [tunnel],
+    [tunnelRef],
   );
 
   const compactContext = useCallback(() => {

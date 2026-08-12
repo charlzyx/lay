@@ -251,6 +251,8 @@ func (c *Connector) handleACPMethod(socket *clientSocket, attached *managedPiSes
 		c.acpCancel(socket, attached, msg)
 	case "session/load":
 		c.acpLoad(socket, attached, msg)
+	case "session/set_config_option":
+		c.acpSetConfig(socket, attached, msg)
 	case "fs/read_text_file":
 		c.acpReadFile(socket, msg)
 	default:
@@ -334,6 +336,66 @@ func (c *Connector) acpLoad(socket *clientSocket, attached *managedPiSession, ms
 		_ = socket.write(1, acpErrorMessage(msg.ID, -32000, writeErr.Error()))
 		return
 	}
+}
+
+// acpSetConfig 设置会话配置（模型/思考强度），映射到 pi set_model / set_thinking_level。
+func (c *Connector) acpSetConfig(socket *clientSocket, attached *managedPiSession, msg acpMessage) {
+	if len(msg.ID) == 0 || attached == nil {
+		return
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(msg.Params, &raw); err != nil {
+		_ = socket.write(1, acpErrorMessage(msg.ID, -32602, "invalid params"))
+		return
+	}
+	configID, _ := raw["configId"].(string)
+	value := ""
+	if v, ok := raw["value"].(string); ok {
+		value = v
+	} else if obj, ok := raw["value"].(map[string]any); ok {
+		value, _ = obj["value"].(string)
+	}
+	var cmd piCommand
+	switch configID {
+	case "model":
+		provider, modelID := splitModelRef(value)
+		cmd = piCommand{Type: "set_model", Provider: provider, ModelID: modelID}
+	case "thinkingLevel":
+		cmd = piCommand{Type: "set_thinking_level", Level: value}
+	default:
+		_ = socket.write(1, acpErrorMessage(msg.ID, -32602, "unknown configId"))
+		return
+	}
+	parsed, err := json.Marshal(cmd)
+	if err != nil {
+		_ = socket.write(1, acpErrorMessage(msg.ID, -32603, "internal error"))
+		return
+	}
+	if writeErr := attached.write(parsed); writeErr != nil {
+		_ = socket.write(1, acpErrorMessage(msg.ID, -32000, writeErr.Error()))
+		return
+	}
+	_ = socket.write(1, acpResponse(msg.ID, map[string]any{"ok": true}))
+	// 乐观回显，让客户端立即更新选择器
+	_ = socket.write(1, acpConfigUpdate(attached.id, configID, value))
+}
+
+func splitModelRef(ref string) (provider, modelID string) {
+	if i := strings.Index(ref, "/"); i > 0 {
+		return ref[:i], ref[i+1:]
+	}
+	return "", ref
+}
+
+func acpConfigUpdate(sessionID, configID, value string) []byte {
+	return acpNotification("session/update", map[string]any{
+		"sessionId": sessionID,
+		"update": map[string]any{
+			"sessionUpdate": "config_option_update",
+			"configId":      configID,
+			"value":         value,
+		},
+	})
 }
 
 // acpReadFile 读取远程文本文件。

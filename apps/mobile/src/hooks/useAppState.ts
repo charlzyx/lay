@@ -199,6 +199,42 @@ export function useAppState(relayUrl: string) {
         update((current) => ({ ...current, chat: { ...current.chat, compacting } })),
       loadingHistory: (loadingHistory: boolean) =>
         update((current) => ({ ...current, chat: { ...current.chat, loadingHistory } })),
+      configOptions: (parsed: {
+        models: ModelOption[];
+        modelRef: string;
+        levels: string[];
+        level: string;
+      }) =>
+        update((current) => {
+          const model = parsed.modelRef
+            ? (parsed.models.find((m) => `${m.provider}/${m.id}` === parsed.modelRef) ?? null)
+            : null;
+          return {
+            ...current,
+            chat: {
+              ...current.chat,
+              model,
+              thinkingLevel: parsed.level as ThinkingLevel,
+              availableModels: parsed.models,
+              availableThinkingLevels: parsed.levels as ThinkingLevel[],
+            },
+          };
+        }),
+      configUpdate: (configId: string, value: string) =>
+        update((current) => {
+          if (configId === "model") {
+            const model =
+              current.chat.availableModels.find((m) => `${m.provider}/${m.id}` === value) ?? null;
+            return { ...current, chat: { ...current.chat, model } };
+          }
+          if (configId === "thinkingLevel") {
+            return {
+              ...current,
+              chat: { ...current.chat, thinkingLevel: value as ThinkingLevel },
+            };
+          }
+          return current;
+        }),
       chatMessages: (messages: ChatMessage[]) =>
         update((current) => ({ ...current, chat: { ...current.chat, messages } })),
       // 仅当当前消息为空时才应用缓存，避免慢速的 AsyncStorage 读取覆盖

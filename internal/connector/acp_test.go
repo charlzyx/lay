@@ -122,6 +122,42 @@ func TestBlocksToPiPromptEmpty(t *testing.T) {
 	}
 }
 
+func TestSplitModelRef(t *testing.T) {
+	provider, modelID := splitModelRef("anthropic/claude-sonnet-4")
+	if provider != "anthropic" || modelID != "claude-sonnet-4" {
+		t.Fatalf("unexpected split: %q %q", provider, modelID)
+	}
+	provider, modelID = splitModelRef("claude-sonnet-4")
+	if provider != "" || modelID != "claude-sonnet-4" {
+		t.Fatalf("unexpected fallback split: %q %q", provider, modelID)
+	}
+}
+
+func TestAcpConfigUpdate(t *testing.T) {
+	b := acpConfigUpdate("s1", "model", "anthropic/claude-sonnet-4")
+	var msg acpMessage
+	if err := json.Unmarshal(b, &msg); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if msg.Method != "session/update" {
+		t.Fatalf("expected session/update, got %s", msg.Method)
+	}
+	var params struct {
+		SessionID string `json:"sessionId"`
+		Update    struct {
+			SessionUpdate string `json:"sessionUpdate"`
+			ConfigID      string `json:"configId"`
+			Value         string `json:"value"`
+		} `json:"update"`
+	}
+	if err := json.Unmarshal(msg.Params, &params); err != nil {
+		t.Fatalf("unmarshal params: %v", err)
+	}
+	if params.Update.SessionUpdate != "config_option_update" || params.Update.ConfigID != "model" || params.Update.Value != "anthropic/claude-sonnet-4" {
+		t.Fatalf("unexpected config update: %+v", params)
+	}
+}
+
 func TestParseACPMessage(t *testing.T) {
 	msg, ok := parseACPMessage([]byte(`{"jsonrpc":"2.0","id":1,"method":"session/prompt"}`))
 	if !ok || msg.Method != "session/prompt" {

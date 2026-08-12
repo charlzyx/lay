@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.18 (2026-08-12)
+
+### 改进（ACP configOptions）
+- 连接器：`session/load` 响应携带 `configOptions`（模型 + 思考强度选择器）；新增 `session/set_config_option`，映射到 pi `set_model` / `set_thinking_level`，并以 `config_option_update` 通知回显
+- 移动端：从 `session/load` 的 `configOptions` 恢复模型/思考强度选择器；选择后通过 `session/set_config_option` 切换；处理 `config_option_update` 实时更新
+- 模型切换、思考强度选择功能随 ACP 恢复
+
 ## v0.1.17 (2026-08-12)
 
 ### ACP 全面化（以 ACP 为标准，不保留历史消息格式）

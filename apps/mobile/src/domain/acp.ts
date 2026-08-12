@@ -17,7 +17,8 @@ export type AcpUpdate =
       title?: string;
       status?: string;
     }
-  | { sessionUpdate: "user_message_chunk"; messageId?: string; text: string };
+  | { sessionUpdate: "user_message_chunk"; messageId?: string; text: string }
+  | { sessionUpdate: "config_option_update"; configId: string; value: string };
 
 function encode(params: unknown): string {
   return JSON.stringify(params);
@@ -45,6 +46,20 @@ export function acpSessionNew(id: string | number, cwd: string): string {
 
 export function acpSessionLoad(id: string | number, sessionId: string): string {
   return acpRequest(id, "session/load", { sessionId });
+}
+
+export function acpSetConfigOption(
+  id: string | number,
+  sessionId: string,
+  configId: string,
+  value: string,
+): string {
+  return acpRequest(id, "session/set_config_option", {
+    sessionId,
+    configId,
+    type: "value_id",
+    value,
+  });
 }
 
 export function acpSessionClose(id: string | number, sessionId: string): string {
@@ -113,6 +128,15 @@ export function parseAcpSessionUpdate(
           status: typeof content.status === "string" ? content.status : undefined,
         },
       };
+    case "config_option_update":
+      return {
+        sessionId: String(params.sessionId ?? ""),
+        update: {
+          sessionUpdate,
+          configId: String(update?.configId ?? ""),
+          value: String(update?.value ?? ""),
+        },
+      };
     default:
       return null;
   }
@@ -153,10 +177,49 @@ export function parseAcpResult(
   return { id: msg.id, result };
 }
 
+/** 解析 session/load 响应中的 configOptions，映射为移动端模型/思考强度选择器状态。 */
+export function parseConfigOptions(result: Record<string, unknown>): {
+  models: { provider: string; id: string; contextWindow: number; reasoning: boolean }[];
+  modelRef: string;
+  levels: string[];
+  level: string;
+} | null {
+  if (!Array.isArray(result.configOptions)) return null;
+  const options = result.configOptions as Record<string, unknown>[];
+  let models: { provider: string; id: string; contextWindow: number; reasoning: boolean }[] = [];
+  let modelRef = "";
+  let levels: string[] = [];
+  let level = "";
+  for (const opt of options) {
+    const id = String(opt.id ?? "");
+    const currentValue = String(opt.currentValue ?? "");
+    const opts = Array.isArray(opt.options) ? (opt.options as Record<string, unknown>[]) : [];
+    if (id === "model") {
+      modelRef = currentValue;
+      models = opts.map((o) => {
+        const value = String(o.value ?? "");
+        const sep = value.indexOf("/");
+        return {
+          provider: sep > 0 ? value.slice(0, sep) : value,
+          id: sep > 0 ? value.slice(sep + 1) : value,
+          contextWindow: 0,
+          reasoning: false,
+        };
+      });
+    }
+    if (id === "thinkingLevel") {
+      level = currentValue;
+      levels = opts.map((o) => String(o.value ?? ""));
+    }
+  }
+  return { models, modelRef, levels, level };
+}
+
 export const acpEncode = encode;
 
 /** 把一条 session/update 合并进历史消息列表（按 messageId 分组）。 */
 export function acpHistoryMerge(history: ChatMessage[], update: AcpUpdate): ChatMessage[] {
+  if (update.sessionUpdate === "config_option_update") return history;
   const id = update.messageId || "msg";
   const idx = history.findIndex((m) => m.id === id);
   const fresh: ChatMessage = {

@@ -651,8 +651,22 @@ func (s *managedPiSession) publishACP(socket *clientSocket, line []byte, promptI
 			_ = socket.write(1, acpNotification("session/update", n))
 		}
 		if len(loadID) > 0 {
-			_ = socket.write(1, acpResponse(loadID, map[string]any{"sessionId": s.id}))
+			_ = socket.write(1, acpResponse(loadID, map[string]any{"sessionId": s.id, "configOptions": s.acpConfigOptions()}))
 			s.endLoad(loadID)
+		}
+		return
+	}
+	// set_model / set_thinking_level 响应 → 以 config_option_update 同步实际值
+	if event.Type == "response" && event.Success && (event.Command == "set_model" || event.Command == "set_thinking_level") {
+		s.mu.Lock()
+		model := s.model
+		thinking := s.thinkingLevel
+		s.mu.Unlock()
+		if event.Command == "set_model" && model != "" {
+			_ = socket.write(1, acpConfigUpdate(s.id, "model", model))
+		}
+		if event.Command == "set_thinking_level" && thinking != "" {
+			_ = socket.write(1, acpConfigUpdate(s.id, "thinkingLevel", thinking))
 		}
 		return
 	}
@@ -704,6 +718,31 @@ func (s *managedPiSession) endLoad(id json.RawMessage) {
 	defer s.mu.Unlock()
 	if string(s.currentLoadID) == string(id) {
 		s.currentLoadID = nil
+	}
+}
+
+// acpConfigOptions 返回该会话的 ACP 配置选项（模型、思考强度），用于会话选择器。
+func (s *managedPiSession) acpConfigOptions() []map[string]any {
+	s.mu.Lock()
+	model := s.model
+	thinking := s.thinkingLevel
+	s.mu.Unlock()
+	if model == "" {
+		model = s.manager.model
+	}
+	var modelOptions []map[string]any
+	if models, err := listPiModels(context.Background(), s.manager.executable); err == nil {
+		for _, m := range models {
+			modelOptions = append(modelOptions, map[string]any{"value": m.Provider + "/" + m.ID, "name": m.Provider + "/" + m.ID})
+		}
+	}
+	var levelOptions []map[string]any
+	for _, l := range []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"} {
+		levelOptions = append(levelOptions, map[string]any{"value": l, "name": l})
+	}
+	return []map[string]any{
+		{"id": "model", "name": "模型", "category": "model", "type": "select", "currentValue": model, "options": modelOptions},
+		{"id": "thinkingLevel", "name": "思考强度", "category": "thought_level", "type": "select", "currentValue": thinking, "options": levelOptions},
 	}
 }
 
