@@ -198,6 +198,14 @@ export function useAppState(relayUrl: string) {
         update((current) => ({ ...current, chat: { ...current.chat, compacting } })),
       chatMessages: (messages: ChatMessage[]) =>
         update((current) => ({ ...current, chat: { ...current.chat, messages } })),
+      // 仅当当前消息为空时才应用缓存，避免慢速的 AsyncStorage 读取覆盖
+      // 刚通过 get_messages 拉取到的权威历史，导致最新消息消失。
+      chatMessagesIfEmpty: (messages: ChatMessage[]) =>
+        update((current) =>
+          current.chat.messages.length === 0
+            ? { ...current, chat: { ...current.chat, messages } }
+            : current,
+        ),
       addMessage: (message: ChatMessage) =>
         update((current) => ({
           ...current,

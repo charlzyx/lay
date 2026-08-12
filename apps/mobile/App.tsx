@@ -217,7 +217,7 @@ export default function App() {
       if (switchingSession) {
         stateApi.clearChat();
         loadChatCache(msg.session.id).then((messages) => {
-          if (activeSessionRef.current?.id === msg.session.id) stateApi.chatMessages(messages);
+          if (activeSessionRef.current?.id === msg.session.id) stateApi.chatMessagesIfEmpty(messages);
         });
       }
     }
@@ -722,7 +722,7 @@ export default function App() {
       if (switchingSession) {
         stateApi.clearChat();
         loadChatCache(s.id).then((messages) => {
-          if (activeSessionRef.current?.id === s.id) stateApi.chatMessages(messages);
+          if (activeSessionRef.current?.id === s.id) stateApi.chatMessagesIfEmpty(messages);
         });
       }
       if (!tunnel.isConnected(hostId)) {

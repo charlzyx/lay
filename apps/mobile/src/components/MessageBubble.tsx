@@ -176,6 +176,7 @@ export const MessageBubble = memo(function MessageBubble({
             <Text style={[styles.queuedTagText, { color: c.muted }]}>排队 · 点击插队</Text>
           </Pressable>
         )}
+        {!isUser && reasoning ? <ReasoningSection text={reasoning} /> : null}
         {!isUser && toolCalls?.length ? (
           <View style={styles.toolCallList}>
             {toolCalls.map((call) => (
