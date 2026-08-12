@@ -1,18 +1,18 @@
-import { Text } from '@/components/ui/text';
-import { View } from '@/components/ui/view';
-import { useColor } from '@/hooks/useColor';
-import { BORDER_RADIUS, CORNERS, FONT_SIZE, HEIGHT } from '@/theme/globals';
 import { LinearGradient as ExpoLinearGradient } from 'expo-linear-gradient';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Dimensions,
   Modal,
   StyleSheet,
-  TextInput,
+  Text,
   TouchableOpacity,
+  View,
   ViewStyle,
 } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import {
+  Gesture,
+  GestureDetector,
+  GestureHandlerRootView,
+} from 'react-native-gesture-handler';
 import Animated, {
   runOnJS,
   useAnimatedStyle,
@@ -20,13 +20,18 @@ import Animated, {
 } from 'react-native-reanimated';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 
-const { width: screenWidth } = Dimensions.get('window');
-const PICKER_SIZE = screenWidth - 40;
-const HUE_BAR_HEIGHT = 40;
-const KNOB_SIZE = 40;
+import { Text as BnaText } from '@/components/ui/text';
+import { useColor } from '@/hooks/useColor';
+import { BORDER_RADIUS, CORNERS, FONT_SIZE, HEIGHT } from '@/theme/globals';
+
+const PICKER_SIZE = 250;
+const KNOB_SIZE = 30;
+const HUE_BAR_HEIGHT = 32;
+const HUE_KNOB_SIZE = 18;
 
 // Color utility functions
 const hsvToRgb = (h: number, s: number, v: number) => {
+  'worklet';
   const c = v * s;
   const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
   const m = v - c;
@@ -101,27 +106,24 @@ const rgbToHsv = (r: number, g: number, b: number) => {
   r /= 255;
   g /= 255;
   b /= 255;
-
   const max = Math.max(r, g, b);
   const min = Math.min(r, g, b);
-  const diff = max - min;
+  const delta = max - min;
 
   let h = 0;
-  if (diff !== 0) {
+  if (delta !== 0) {
     if (max === r) {
-      h = ((g - b) / diff) % 6;
+      h = ((g - b) / delta) % 6;
     } else if (max === g) {
-      h = (b - r) / diff + 2;
+      h = (b - r) / delta + 2;
     } else {
-      h = (r - g) / diff + 4;
+      h = (r - g) / delta + 4;
     }
+    h *= 60;
+    if (h < 0) h += 360;
   }
-  h = Math.round(h * 60);
-  if (h < 0) h += 360;
-
-  const s = max === 0 ? 0 : diff / max;
+  const s = max === 0 ? 0 : delta / max;
   const v = max;
-
   return { h, s, v };
 };
 
@@ -163,6 +165,189 @@ export const ColorSwatch: React.FC<ColorSwatchProps> = ({
   );
 };
 
+interface ColorPickerPanelProps {
+  value?: string;
+  onColorChange?: (color: string) => void;
+  style?: ViewStyle;
+}
+
+/**
+ * 完整的取色面板（色相条 + 饱和度/亮度 + 实时预览）。
+ * 不包含确认按钮，当前色通过 onColorChange 实时上报，由调用方决定何时应用。
+ */
+export const ColorPickerPanel: React.FC<ColorPickerPanelProps> = ({
+  value = '#ff0000',
+  onColorChange,
+  style,
+}) => {
+  // Initialize HSV values from the current color
+  const rgb = hexToRgb(value);
+  const initialHsv = rgbToHsv(rgb.r, rgb.g, rgb.b);
+
+  const hue = useSharedValue(initialHsv.h);
+  const saturation = useSharedValue(initialHsv.s);
+  const brightness = useSharedValue(initialHsv.v);
+  const lastSync = useSharedValue(-999);
+
+  const emitColor = useCallback(
+    (h: number, s: number, v: number) => {
+      const hex = rgbToHex(hsvToRgb(h, s, v).r, hsvToRgb(h, s, v).g, hsvToRgb(h, s, v).b);
+      onColorChange?.(hex);
+    },
+    [onColorChange]
+  );
+
+  // 拖动过程中按节流同步到 JS（主题色实时生效），结束强制同步一次。
+  const maybeEmit = (h: number, s: number, v: number) => {
+    'worklet';
+    const now = performance.now();
+    if (now - lastSync.value > 80) {
+      lastSync.value = now;
+      runOnJS(emitColor)(h, s, v);
+    }
+  };
+
+  const syncHue = (eventX: number) => {
+    'worklet';
+    const newX = Math.max(
+      0,
+      Math.min(PICKER_SIZE - HUE_KNOB_SIZE, eventX - HUE_KNOB_SIZE / 2)
+    );
+    hue.value = (newX / (PICKER_SIZE - HUE_KNOB_SIZE)) * 360;
+  };
+
+  const hueGesture = Gesture.Pan()
+    .activeOffsetX(6)
+    .onBegin((event) => {
+      // 落点即选：手指按下处就是新的色相起点。
+      syncHue(event.x);
+      maybeEmit(hue.value, saturation.value, brightness.value);
+    })
+    .onUpdate((event) => {
+      syncHue(event.x);
+      maybeEmit(hue.value, saturation.value, brightness.value);
+    })
+    .onEnd(() => {
+      runOnJS(emitColor)(hue.value, saturation.value, brightness.value);
+    });
+
+  const pickerGesture = Gesture.Pan()
+    .activeOffsetX(6)
+    .activeOffsetY(6)
+    .onBegin((event) => {
+      const newX = Math.max(0, Math.min(PICKER_SIZE - KNOB_SIZE, event.x - KNOB_SIZE / 2));
+      const newY = Math.max(0, Math.min(PICKER_SIZE - KNOB_SIZE, event.y - KNOB_SIZE / 2));
+      saturation.value = newX / (PICKER_SIZE - KNOB_SIZE);
+      brightness.value = 1 - newY / (PICKER_SIZE - KNOB_SIZE);
+      maybeEmit(hue.value, saturation.value, brightness.value);
+    })
+    .onUpdate((event) => {
+      const newX = Math.max(
+        0,
+        Math.min(PICKER_SIZE - KNOB_SIZE, event.x - KNOB_SIZE / 2)
+      );
+      const newY = Math.max(
+        0,
+        Math.min(PICKER_SIZE - KNOB_SIZE, event.y - KNOB_SIZE / 2)
+      );
+
+      saturation.value = newX / (PICKER_SIZE - KNOB_SIZE);
+      brightness.value = 1 - newY / (PICKER_SIZE - KNOB_SIZE);
+      maybeEmit(hue.value, saturation.value, brightness.value);
+    })
+    .onEnd(() => {
+      runOnJS(emitColor)(hue.value, saturation.value, brightness.value);
+    });
+
+  const hueKnobStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: (hue.value / 360) * (PICKER_SIZE - HUE_KNOB_SIZE) }],
+  }));
+
+  const pickerKnobStyle = useAnimatedStyle(() => ({
+    transform: [
+      { translateX: saturation.value * (PICKER_SIZE - KNOB_SIZE) },
+      { translateY: (1 - brightness.value) * (PICKER_SIZE - KNOB_SIZE) },
+    ],
+  }));
+
+  // 方块底色实时跟随色相（纯色由 hue 驱动，UI 线程计算）。
+  const hueBaseStyle = useAnimatedStyle(() => {
+    const rgb = hsvToRgb(hue.value, 1, 1);
+    return {
+      backgroundColor: `rgb(${rgb.r}, ${rgb.g}, ${rgb.b})`,
+    };
+  });
+
+  return (
+    <View style={style}>
+      <View style={styles.content}>
+        {/* 饱和度/亮度面板 */}
+        <View style={styles.pickerContainer}>
+          <GestureDetector gesture={pickerGesture}>
+            <View style={{ width: PICKER_SIZE, height: PICKER_SIZE }}>
+              {/* Base color layer（跟随色相实时变色） */}
+              <Animated.View style={[styles.colorBase, hueBaseStyle]} />
+
+              {/* Saturation gradient (white to transparent, left to right) */}
+              <ExpoLinearGradient
+                colors={['rgba(255,255,255,1)', 'rgba(255,255,255,0)']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.gradientLayer}
+              />
+
+              {/* Brightness gradient (transparent to black, top to bottom) */}
+              <ExpoLinearGradient
+                colors={['rgba(0,0,0,0)', 'rgba(0,0,0,1)']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 0, y: 1 }}
+                style={styles.gradientLayer}
+              />
+
+              <Animated.View style={[styles.pickerKnob, pickerKnobStyle]} />
+            </View>
+          </GestureDetector>
+        </View>
+
+        {/* Hue Bar */}
+        <View style={styles.hueContainer}>
+          <GestureDetector gesture={hueGesture}>
+            <Animated.View>
+              <Svg width={PICKER_SIZE} height={HUE_BAR_HEIGHT}>
+                <Defs>
+                  <LinearGradient
+                    id='hue'
+                    x1='0%'
+                    y1='0%'
+                    x2='100%'
+                    y2='0%'
+                  >
+                    <Stop offset='0%' stopColor='#ff0000' />
+                    <Stop offset='16.66%' stopColor='#ffff00' />
+                    <Stop offset='33.33%' stopColor='#00ff00' />
+                    <Stop offset='50%' stopColor='#00ffff' />
+                    <Stop offset='66.66%' stopColor='#0000ff' />
+                    <Stop offset='83.33%' stopColor='#ff00ff' />
+                    <Stop offset='100%' stopColor='#ff0000' />
+                  </LinearGradient>
+                </Defs>
+                <Rect
+                  width={PICKER_SIZE}
+                  height={HUE_BAR_HEIGHT}
+                  fill='url(#hue)'
+                  rx={8}
+                />
+              </Svg>
+
+              <Animated.View style={[styles.hueKnob, hueKnobStyle]} />
+            </Animated.View>
+          </GestureDetector>
+        </View>
+      </View>
+    </View>
+  );
+};
+
 interface ColorPickerProps {
   value?: string;
   onColorChange?: (color: string) => void;
@@ -181,284 +366,54 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
   style,
 }) => {
   const [isModalVisible, setIsModalVisible] = useState(false);
-  const [currentColor, setCurrentColor] = useState(value);
-  const [pureHueColor, setPureHueColor] = useState('#ff0000');
-  const [hexInput, setHexInput] = useState(value);
-
-  const backgroundColor = useColor('background');
+  const [picked, setPicked] = useState(value);
   const card = useColor('card');
-  const borderColor = useColor('border');
-  const textColor = useColor('text');
-
-  // Initialize HSV values from the current color
-  const rgb = hexToRgb(currentColor);
-  const initialHsv = rgbToHsv(rgb.r, rgb.g, rgb.b);
-
-  const hue = useSharedValue(initialHsv.h);
-  const saturation = useSharedValue(initialHsv.s);
-  const brightness = useSharedValue(initialHsv.v);
-
-  const updateColor = useCallback(
-    (h: number, s: number, v: number) => {
-      const rgb = hsvToRgb(h, s, v);
-      const hex = rgbToHex(rgb.r, rgb.g, rgb.b);
-      setCurrentColor(hex);
-      onColorChange?.(hex);
-
-      // Update pure hue color for the saturation/brightness picker
-      const pureRgb = hsvToRgb(h, 1, 1);
-      const pureHex = rgbToHex(pureRgb.r, pureRgb.g, pureRgb.b);
-      setPureHueColor(pureHex);
-    },
-    [onColorChange]
-  );
-
-  // Update pure hue color when modal opens
-  useEffect(() => {
-    if (isModalVisible) {
-      const rgb = hexToRgb(currentColor);
-      const hsv = rgbToHsv(rgb.r, rgb.g, rgb.b);
-      hue.value = hsv.h;
-      saturation.value = hsv.s;
-      brightness.value = hsv.v;
-
-      const pureRgb = hsvToRgb(hsv.h, 1, 1);
-      const pureHex = rgbToHex(pureRgb.r, pureRgb.g, pureRgb.b);
-      setPureHueColor(pureHex);
-      setHexInput(currentColor);
-    }
-  }, [isModalVisible, currentColor]);
-
-  // Dragging previously called runOnJS(updateColor) on every pan frame,
-  // forcing a full JS re-render per touch-move. Live visuals (preview swatch
-  // + knob positions) now derive purely from shared values on the UI
-  // thread; the JS-side state commit (currentColor, onColorChange) happens
-  // once, on gesture end.
-  const hueGesture = Gesture.Pan()
-    .onUpdate((event) => {
-      const newX = Math.max(
-        0,
-        Math.min(PICKER_SIZE - KNOB_SIZE, event.x - KNOB_SIZE / 2)
-      );
-      hue.value = (newX / (PICKER_SIZE - KNOB_SIZE)) * 360;
-    })
-    .onEnd(() => {
-      runOnJS(updateColor)(hue.value, saturation.value, brightness.value);
-    });
-
-  // Saturation/Brightness picker gesture using new Gesture API
-  const pickerGesture = Gesture.Pan()
-    .onUpdate((event) => {
-      const newX = Math.max(
-        0,
-        Math.min(PICKER_SIZE - KNOB_SIZE, event.x - KNOB_SIZE / 2)
-      );
-      const newY = Math.max(
-        0,
-        Math.min(PICKER_SIZE - KNOB_SIZE, event.y - KNOB_SIZE / 2)
-      );
-
-      saturation.value = newX / (PICKER_SIZE - KNOB_SIZE);
-      brightness.value = 1 - newY / (PICKER_SIZE - KNOB_SIZE);
-    })
-    .onEnd(() => {
-      runOnJS(updateColor)(hue.value, saturation.value, brightness.value);
-    });
-
-  const hueKnobStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: (hue.value / 360) * (PICKER_SIZE - KNOB_SIZE) }],
-  }));
-
-  const pickerKnobStyle = useAnimatedStyle(() => ({
-    transform: [
-      { translateX: saturation.value * (PICKER_SIZE - KNOB_SIZE) },
-      { translateY: (1 - brightness.value) * (PICKER_SIZE - KNOB_SIZE) },
-    ],
-  }));
-
-  // Live preview swatch, driven entirely on the UI thread so dragging never
-  // triggers a JS re-render — hsvToRgb is auto-workletized by the Reanimated
-  // Babel plugin since it's referenced from inside this worklet.
-  const previewAnimatedStyle = useAnimatedStyle(() => {
-    const rgb = hsvToRgb(hue.value, saturation.value, brightness.value);
-    return {
-      backgroundColor: `rgb(${rgb.r}, ${rgb.g}, ${rgb.b})`,
-    };
-  });
-
-  const handleHexSubmit = useCallback(() => {
-    if (!isValidHex(hexInput)) {
-      setHexInput(currentColor);
-      return;
-    }
-
-    const normalized = hexInput.startsWith('#') ? hexInput : `#${hexInput}`;
-    const rgb = hexToRgb(normalized);
-    const hsv = rgbToHsv(rgb.r, rgb.g, rgb.b);
-    hue.value = hsv.h;
-    saturation.value = hsv.s;
-    brightness.value = hsv.v;
-    updateColor(hsv.h, hsv.s, hsv.v);
-  }, [hexInput, currentColor, updateColor]);
-
-  const handleColorSelect = () => {
-    onColorSelect?.(currentColor);
-    setIsModalVisible(false);
-  };
-
-  const handleCancel = () => {
-    setCurrentColor(value);
-    setIsModalVisible(false);
-  };
 
   return (
     <View style={style}>
       <ColorSwatch
-        color={currentColor}
+        color={value}
         size={swatchSize}
         onPress={disabled ? undefined : () => setIsModalVisible(true)}
-        accessibilityLabel={`Selected color ${currentColor}. Opens color picker.`}
+        accessibilityLabel={`Selected color ${value}. Opens color picker.`}
       />
 
       <Modal
         visible={isModalVisible}
         animationType='slide'
         presentationStyle='pageSheet'
-        onRequestClose={handleCancel}
+        onRequestClose={() => setIsModalVisible(false)}
       >
-        <View style={[styles.modalContainer, { backgroundColor: card }]}>
-          <View style={styles.header}>
-            <TouchableOpacity onPress={handleCancel}>
-              <Text>取消</Text>
-            </TouchableOpacity>
-            <Text variant='title'>选择颜色</Text>
-            <TouchableOpacity onPress={handleColorSelect}>
-              <Text>完成</Text>
-            </TouchableOpacity>
-          </View>
-
-          <View style={styles.content}>
-            {/* Color Preview */}
-            <Animated.View
-              style={[
-                {
-                  height: 80,
-                  width: '100%',
-                  alignItems: 'center',
-                  marginBottom: 16,
-                  justifyContent: 'center',
-                  borderRadius: BORDER_RADIUS,
-                },
-                previewAnimatedStyle,
-              ]}
-              accessibilityLabel={`Color preview: ${currentColor}`}
-            >
-              <Text
-                variant='caption'
-                style={{ color: textColor, fontWeight: 'bold' }}
+        <GestureHandlerRootView style={{ flex: 1 }}>
+          <View style={[styles.modalContainer, { backgroundColor: card }]}>
+            <View style={styles.header}>
+              <TouchableOpacity
+                onPress={() => {
+                  setPicked(value);
+                  setIsModalVisible(false);
+                }}
               >
-                {currentColor.toUpperCase()}
-              </Text>
-            </Animated.View>
-
-            {/* Manual hex entry — the drag-only pickers below are not
-                operable via VoiceOver/TalkBack/switch control, so this is
-                the accessible path to picking an exact color. */}
-            <TextInput
-              value={hexInput}
-              onChangeText={setHexInput}
-              onSubmitEditing={handleHexSubmit}
-              onBlur={handleHexSubmit}
-              autoCapitalize='none'
-              autoCorrect={false}
-              maxLength={9}
-              placeholder='#RRGGBB'
-              placeholderTextColor={textColor}
-              accessibilityLabel='Hex color code'
-              accessibilityHint='Enter a hex color code, for example RRGGBB'
-              style={{
-                width: '100%',
-                marginBottom: 24,
-                paddingHorizontal: 16,
-                height: HEIGHT,
-                borderRadius: CORNERS,
-                borderWidth: 1,
-                borderColor,
-                color: textColor,
-                fontSize: FONT_SIZE,
-                textAlign: 'center',
-              }}
-            />
-
-            {/* Saturation/Brightness Picker */}
-            <View style={styles.pickerContainer}>
-              <GestureDetector gesture={pickerGesture}>
-                <View style={{ width: PICKER_SIZE, height: PICKER_SIZE }}>
-                  {/* Base color layer */}
-                  <View
-                    style={[
-                      styles.colorBase,
-                      { backgroundColor: pureHueColor },
-                    ]}
-                  />
-
-                  {/* Saturation gradient (white to transparent, left to right) */}
-                  <ExpoLinearGradient
-                    colors={['rgba(255,255,255,1)', 'rgba(255,255,255,0)']}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 0 }}
-                    style={styles.gradientLayer}
-                  />
-
-                  {/* Brightness gradient (transparent to black, top to bottom) */}
-                  <ExpoLinearGradient
-                    colors={['rgba(0,0,0,0)', 'rgba(0,0,0,1)']}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 0, y: 1 }}
-                    style={styles.gradientLayer}
-                  />
-
-                  <Animated.View style={[styles.pickerKnob, pickerKnobStyle]} />
-                </View>
-              </GestureDetector>
+                <Text>取消</Text>
+              </TouchableOpacity>
+              <BnaText variant='title'>选择颜色</BnaText>
+              <TouchableOpacity
+                onPress={() => {
+                  onColorSelect?.(picked);
+                  setIsModalVisible(false);
+                }}
+              >
+                <Text>完成</Text>
+              </TouchableOpacity>
             </View>
 
-            {/* Hue Bar */}
-            <View style={styles.hueContainer}>
-              <GestureDetector gesture={hueGesture}>
-                <Animated.View>
-                  <Svg width={PICKER_SIZE} height={HUE_BAR_HEIGHT}>
-                    <Defs>
-                      <LinearGradient
-                        id='hue'
-                        x1='0%'
-                        y1='0%'
-                        x2='100%'
-                        y2='0%'
-                      >
-                        <Stop offset='0%' stopColor='#ff0000' />
-                        <Stop offset='16.66%' stopColor='#ffff00' />
-                        <Stop offset='33.33%' stopColor='#00ff00' />
-                        <Stop offset='50%' stopColor='#00ffff' />
-                        <Stop offset='66.66%' stopColor='#0000ff' />
-                        <Stop offset='83.33%' stopColor='#ff00ff' />
-                        <Stop offset='100%' stopColor='#ff0000' />
-                      </LinearGradient>
-                    </Defs>
-                    <Rect
-                      width={PICKER_SIZE}
-                      height={HUE_BAR_HEIGHT}
-                      fill='url(#hue)'
-                      rx={10}
-                    />
-                  </Svg>
-
-                  <Animated.View style={[styles.hueKnob, hueKnobStyle]} />
-                </Animated.View>
-              </GestureDetector>
+            <View style={{ flex: 1, padding: 20 }}>
+              <ColorPickerPanel
+                value={picked}
+                onColorChange={setPicked}
+              />
             </View>
           </View>
-        </View>
+        </GestureHandlerRootView>
       </Modal>
     </View>
   );
@@ -477,25 +432,25 @@ const styles = StyleSheet.create({
   },
   content: {
     flex: 1,
-    padding: 20,
     alignItems: 'center',
   },
   pickerContainer: {
-    marginBottom: 30,
-    borderRadius: BORDER_RADIUS,
+    marginTop: 10,
+    marginBottom: 20,
+    borderRadius: 8,
     overflow: 'hidden',
   },
   colorBase: {
     position: 'absolute',
     width: PICKER_SIZE,
     height: PICKER_SIZE,
-    borderRadius: BORDER_RADIUS,
+    borderRadius: 8,
   },
   gradientLayer: {
     position: 'absolute',
     width: PICKER_SIZE,
     height: PICKER_SIZE,
-    borderRadius: 12,
+    borderRadius: 8,
   },
   pickerKnob: {
     position: 'absolute',
@@ -512,16 +467,15 @@ const styles = StyleSheet.create({
     elevation: 5,
   },
   hueContainer: {
-    borderRadius: CORNERS,
-    overflow: 'hidden',
+    borderRadius: 8,
   },
   hueKnob: {
     position: 'absolute',
-    width: KNOB_SIZE,
-    height: KNOB_SIZE,
+    top: (HUE_BAR_HEIGHT - HUE_KNOB_SIZE) / 2,
+    width: HUE_KNOB_SIZE,
+    height: HUE_KNOB_SIZE,
     borderRadius: CORNERS,
     backgroundColor: 'white',
-    opacity: 0.5,
     borderWidth: 2,
     borderColor: '#000',
     shadowColor: '#000',

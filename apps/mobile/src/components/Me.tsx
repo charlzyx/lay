@@ -1,6 +1,6 @@
 import { LinearGradient } from "expo-linear-gradient";
 import { Check, ChevronRight, Fingerprint, Link, Moon, Palette, Pencil, Plus, Sun, Trash2 } from "lucide-react-native";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Alert, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from "react-native";
 import Animated from "react-native-reanimated";
 import type { Host, User } from "../domain/types";
@@ -9,7 +9,8 @@ import { BottomSheet } from "./BottomSheet";
 import { Empty } from "./Empty";
 import { PageHeader } from "./PageHeader";
 import { Setting } from "./Setting";
-import { ColorPicker } from "./ui/color-picker";
+import { ActionButtons } from "./ActionButtons";
+import { ColorPickerPanel } from "./ui/color-picker";
 
 export function Me({
   user,
@@ -70,6 +71,8 @@ export function Me({
   const [renameValue, setRenameValue] = useState("");
   const [bindDrawerOpen, setBindDrawerOpen] = useState(false);
   const [colorDrawerOpen, setColorDrawerOpen] = useState(false);
+  const [pickedColor, setPickedColor] = useState("#5630dc");
+  const colorSnapshotRef = useRef("#5630dc");
   const c = useColors();
   const onlineCount = hosts.filter((h) => h.online).length;
   return (
@@ -217,7 +220,11 @@ export function Me({
                 );
               })}
               <Pressable
-                onPress={() => setColorDrawerOpen(true)}
+                onPress={() => {
+                  colorSnapshotRef.current = themeCustomColor;
+                  setPickedColor(themeCustomColor);
+                  setColorDrawerOpen(true);
+                }}
                 hitSlop={6}
                 accessibilityLabel="自定义主题色"
                 accessibilityState={{ selected: themeColor === "custom" }}
@@ -338,18 +345,27 @@ export function Me({
         visible={colorDrawerOpen}
         title="自定义主题色"
         onClose={() => setColorDrawerOpen(false)}
-      >
-        <View style={styles.sheetContent}>
-          <Text style={[styles.colorHint, { color: c.muted }]}>
-            点击色块打开调色板，选择后点「完成」应用。
-          </Text>
-          <ColorPicker
-            value={themeCustomColor}
-            onColorSelect={(hex) => {
-              onThemeColorChange("custom", hex);
+        scrollEnabled={false}
+        footer={
+          <ActionButtons
+            cancelLabel="取消"
+            confirmLabel="应用颜色"
+            onCancel={() => {
+              onThemeColorChange("custom", colorSnapshotRef.current);
+              setPickedColor(colorSnapshotRef.current);
               setColorDrawerOpen(false);
             }}
-            swatchSize={56}
+            onConfirm={() => setColorDrawerOpen(false)}
+          />
+        }
+      >
+        <View style={styles.colorDrawerContent}>
+          <ColorPickerPanel
+            value={pickedColor}
+            onColorChange={(hex) => {
+              setPickedColor(hex);
+              onThemeColorChange("custom", hex);
+            }}
           />
         </View>
       </BottomSheet>
@@ -464,7 +480,7 @@ const styles = StyleSheet.create({
     borderStyle: "dashed",
     borderColor: "rgba(127,127,127,0.45)",
   },
-  colorHint: { fontSize: 12, lineHeight: 18, marginBottom: 14 },
+  colorDrawerContent: { paddingHorizontal: 20 },
   colorDivider: {
     position: "absolute",
     left: 15,

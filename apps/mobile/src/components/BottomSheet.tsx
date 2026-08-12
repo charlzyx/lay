@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Modal, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import Animated, {
   interpolate,
   runOnJS,
@@ -20,9 +21,10 @@ type BottomSheetProps = {
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
+  scrollEnabled?: boolean;
 };
 
-export function BottomSheet({ visible, title, onClose, children, footer }: BottomSheetProps) {
+export function BottomSheet({ visible, title, onClose, children, footer, scrollEnabled = true }: BottomSheetProps) {
   const c = useColors();
   const insets = useSafeAreaInsets();
   const [mounted, setMounted] = useState(visible);
@@ -76,49 +78,52 @@ export function BottomSheet({ visible, title, onClose, children, footer }: Botto
 
   return (
     <Modal transparent visible animationType="none" onRequestClose={onClose} statusBarTranslucent>
-      <View style={styles.modal}>
-        <Animated.View style={[styles.backdrop, backdropStyle]}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={onClose}
-            accessibilityRole="button"
-            accessibilityLabel="关闭底部抽屉"
-          />
-        </Animated.View>
-        <Animated.View
-          style={[
-            styles.sheet,
-            { backgroundColor: c.surface, paddingBottom: Math.max(insets.bottom, 16) },
-            sheetStyle,
-          ]}
-          accessibilityViewIsModal
-        >
-          <View {...panResponder.panHandlers} style={styles.handleArea}>
-            <View style={[styles.handle, { backgroundColor: c.border }]} />
-          </View>
-          <View style={styles.header}>
-            <Text style={[styles.title, { color: c.text }]}>{title}</Text>
+      <GestureHandlerRootView style={styles.modal}>
+        <View style={styles.modal}>
+          <Animated.View style={[styles.backdrop, backdropStyle]}>
             <Pressable
+              style={StyleSheet.absoluteFill}
               onPress={onClose}
-              hitSlop={10}
               accessibilityRole="button"
-              accessibilityLabel="关闭"
-            >
-              <Text style={[styles.close, { color: c.accent }]}>关闭</Text>
-            </Pressable>
-          </View>
-          <ScrollView
-            style={styles.scroll}
-            bounces={false}
-            nestedScrollEnabled
-            showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
+              accessibilityLabel="关闭底部抽屉"
+            />
+          </Animated.View>
+          <Animated.View
+            style={[
+              styles.sheet,
+              { backgroundColor: c.surface, paddingBottom: Math.max(insets.bottom, 16) },
+              sheetStyle,
+            ]}
+            accessibilityViewIsModal
           >
-            {children}
-          </ScrollView>
-          {footer ? <View style={styles.footer}>{footer}</View> : null}
-        </Animated.View>
-      </View>
+            <View {...panResponder.panHandlers} style={styles.handleArea}>
+              <View style={[styles.handle, { backgroundColor: c.border }]} />
+            </View>
+            <View style={styles.header}>
+              <Text style={[styles.title, { color: c.text }]}>{title}</Text>
+              <Pressable
+                onPress={onClose}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="关闭"
+              >
+                <Text style={[styles.close, { color: c.accent }]}>关闭</Text>
+              </Pressable>
+            </View>
+            <ScrollView
+              style={styles.scroll}
+              bounces={false}
+              nestedScrollEnabled
+              scrollEnabled={scrollEnabled}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              {children}
+            </ScrollView>
+            {footer ? <View style={styles.footer}>{footer}</View> : null}
+          </Animated.View>
+        </View>
+      </GestureHandlerRootView>
     </Modal>
   );
 }
