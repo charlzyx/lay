@@ -80,17 +80,17 @@ function TableContent({
   rowStyle?: ViewStyle;
   cellStyle?: ViewStyle;
   headerStyle: {
-    backgroundColor: string;
     color: string;
     fontWeight: "700" | "600";
   };
 }) {
+  const c = useColors();
   const cell = (content: ReactNode, index: number, isHeader: boolean) => (
     <Cell
       width={widths[index]}
       key={`${isHeader ? "h" : "r"}-${index}`}
       data={
-        <View pointerEvents="none" style={[cellStyle, isHeader && headerStyle]}>
+        <View pointerEvents="none" style={cellStyle}>
           <Text
             style={
               isHeader
@@ -107,7 +107,7 @@ function TableContent({
 
   return (
     <Table style={styles.tableShell}>
-      <TableWrapper style={rowStyle}>
+      <TableWrapper style={[rowStyle, { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border }]}>
         {header.map((col, index) => cell(col, index, true))}
       </TableWrapper>
       {rows.map((row, rowIndex) => (
@@ -159,7 +159,6 @@ export function MarkdownTable({
   const available = windowWidth - H_PADDING;
 
   const headerStyle = {
-    backgroundColor: c.selected,
     color: c.text,
     fontWeight: "700" as const,
   };

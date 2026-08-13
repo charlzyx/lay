@@ -26,6 +26,8 @@ function isDarkBackground(hex: string): boolean {
 }
 
 const CODE_MAX_HEIGHT = 220;
+const DEFAULT_CHART_HEIGHT = 280;
+const MAX_AUTO_HEIGHT = 1000;
 
 export function MermaidCodeBlock({ text }: { text: string }) {
   const c = useColors();
@@ -36,6 +38,7 @@ export function MermaidCodeBlock({ text }: { text: string }) {
   const [error, setError] = useState("");
   const [fullscreen, setFullscreen] = useState(false);
   const [html, setHtml] = useState("");
+  const [autoHeight, setAutoHeight] = useState<number | null>(null);
 
   // 全屏时允许旋转，关闭后恢复竖屏
   useEffect(() => {
@@ -76,10 +79,17 @@ export function MermaidCodeBlock({ text }: { text: string }) {
   var code = ${JSON.stringify(text)};
   var el = document.getElementById('mmd');
   el.textContent = code;
+  function reportSize() {
+    var h = document.body ? document.body.scrollHeight : 0;
+    window.ReactNativeWebView.postMessage('height:' + h);
+  }
+  setTimeout(reportSize, 100);
+  setTimeout(reportSize, 400);
   try {
     mermaid.initialize({ startOnLoad: false, theme: '${theme}', securityLevel: 'loose', fontFamily: 'sans-serif' });
     mermaid.run({ nodes: [el] }).then(function() {
       window.ReactNativeWebView.postMessage('ok');
+      reportSize();
     }).catch(function(e) {
       window.ReactNativeWebView.postMessage('error:' + (e && e.message ? e.message : String(e)));
     });
@@ -96,6 +106,7 @@ export function MermaidCodeBlock({ text }: { text: string }) {
     setView("chart");
     setStatus("loading");
     setError("");
+    setAutoHeight(null);
     try {
       const source = await mermaidSource();
       setHtml(buildHtml(source));
@@ -117,6 +128,13 @@ export function MermaidCodeBlock({ text }: { text: string }) {
 
   const handleMessage = useCallback((event: WebViewMessageEvent) => {
     const data = event.nativeEvent.data;
+    if (data.startsWith("height:")) {
+      const n = Number(data.slice(7));
+      if (Number.isFinite(n) && n > 0) {
+        setAutoHeight(Math.min(Math.max(n, 80), MAX_AUTO_HEIGHT));
+      }
+      return;
+    }
     if (data === "ok") {
       setStatus("ok");
     } else if (data.startsWith("error:")) {
@@ -182,12 +200,12 @@ export function MermaidCodeBlock({ text }: { text: string }) {
       ) : (
         <View style={styles.chartBody}>
           {status === "loading" && (
-            <View pointerEvents="none" style={styles.loadingOverlay}>
+            <View pointerEvents="none" style={[styles.loadingOverlay, { height: autoHeight ?? DEFAULT_CHART_HEIGHT }]}>
               <ActivityIndicator color={c.accent} />
             </View>
           )}
           <Pressable onPress={() => setFullscreen(true)} accessibilityLabel="放大查看图表">
-            {chartWebView(280)}
+            {chartWebView(autoHeight ?? DEFAULT_CHART_HEIGHT)}
           </Pressable>
         </View>
       )}
@@ -290,7 +308,6 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     top: 0,
-    height: 280,
     alignItems: "center",
     justifyContent: "center",
     zIndex: 2,
