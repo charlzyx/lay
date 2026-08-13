@@ -73,6 +73,7 @@ import {
   saveEndpoint,
   saveSession,
 } from "./src/session";
+import { addRelayHistory } from "./src/relay-history";
 
 const DEFAULT_RELAY_URL = process.env.EXPO_PUBLIC_RELAY_URL || "http://relay.example.com:8080";
 const MAX_IMAGES = 2;
@@ -724,6 +725,7 @@ export default function App() {
   const login = useCallback(async () => {
     try {
       await saveEndpoint(relay.url);
+      addRelayHistory(relay.url);
       const result = await api<{ token: string; user: ApiUser }>(relay.url, "/v1/auth/login", {
         method: "POST",
         body: JSON.stringify({ username: auth.username, password: auth.password }),

@@ -14,6 +14,7 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { RelayField } from "./RelayField";
 
 export function Login({
   locked,
@@ -133,15 +134,7 @@ export function Login({
             )}
 
             <Text style={styles.label}>Relay</Text>
-            <TextInput
-              style={styles.field}
-              value={relayUrl}
-              onChangeText={onRelayChange}
-              autoCapitalize="none"
-              autoCorrect={false}
-              placeholder="https://relay.example.com"
-              placeholderTextColor="#aaa4c1"
-            />
+            <RelayField value={relayUrl} onChange={onRelayChange} placeholder="https://relay.example.com" />
           </View>
         </ScrollView>
       </KeyboardAvoidingView>

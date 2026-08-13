@@ -11,6 +11,7 @@ import { PageHeader } from "./PageHeader";
 import { Setting } from "./Setting";
 import { ActionButtons } from "./ActionButtons";
 import { ColorPickerPanel } from "./ui/color-picker";
+import { RelayField } from "./RelayField";
 
 export function Me({
   user,
@@ -246,14 +247,7 @@ export function Me({
         </View>
 
         <Text style={[styles.sectionLabel, { color: c.muted }]}>Relay</Text>
-        <TextInput
-          style={[styles.field, { color: c.text, borderColor: c.border }]}
-          value={relayUrl}
-          onChangeText={onRelayChange}
-          placeholder="Relay 地址"
-          placeholderTextColor={c.muted}
-          autoCapitalize="none"
-        />
+        <RelayField value={relayUrl} onChange={onRelayChange} />
 
         <View style={styles.appFooter}>
           <Text style={[styles.appVersion, { color: c.muted }]}>
